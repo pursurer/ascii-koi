@@ -173,6 +173,7 @@
     const touched = [];
     let fish = [];
     let pads = [];
+    let regrowAt = -1;
     const paws = [], rings = [], drops = [], food = [], bubbles = [], collapses = [];
     /* events for a film: { at, fn } run when the simulation passes them */
     const plan = [];
@@ -198,10 +199,7 @@
       });
     }
 
-    /* 1–3 lily pads at random positions per tab, avoiding the center clock area and each other. */
-    function makePads() {
-      pads = [];
-      const n = 1 + Math.floor(Math.random() * 3);
+    function spawnPad(existing, regrow = null) {
       const w = Math.max(1, vw), h = Math.max(1, vh), k = K;
       const box = opts.dim ? opts.dim() : null;
       const cw0 = Math.min(w * 0.62, 760), ch0 = Math.min(h * 0.42, 340);
@@ -210,45 +208,52 @@
       const cTop = box ? Math.min(box.top, (h - ch0) / 2) : (h - ch0) / 2;
       const cBottom = box ? Math.max(box.bottom, (h + ch0) / 2) : (h + ch0) / 2;
 
-      for (let i = 0; i < n; i++) {
-        const r0 = 33 + Math.random() * 5; // ~122–141px diameter at desktop scale, matching your screenshots
-        const R = r0 * k;
-        let best = null, bestScore = -Infinity;
-        for (let attempt = 0; attempt < 48; attempt++) {
-          const nx = 0.09 + Math.random() * 0.82;
-          const ny = 0.11 + Math.random() * 0.78;
-          const px = nx * w, py = ny * h;
-          const clockD = Math.hypot(Math.max(cLeft - px, 0, px - cRight), Math.max(cTop - py, 0, py - cBottom)) - R;
-          let padD = Infinity;
-          for (const other of pads) {
-            const d = Math.hypot(px - other.nx * w, py - other.ny * h) - (R + other.r0 * k);
-            if (d < padD) padD = d;
-          }
-          const margin = Math.min(px - R, w - px - R, py - R, h - py - R);
-          const score = Math.min(clockD - 24 * k, padD - 32 * k, margin);
-          if (score > bestScore) { bestScore = score; best = { nx, ny }; }
-          if (clockD > 24 * k && padD > 36 * k && margin > 8) break;
+      const r0 = 33 + Math.random() * 5;
+      const R = r0 * k;
+      let best = null, bestScore = -Infinity;
+      for (let attempt = 0; attempt < 48; attempt++) {
+        const nx = 0.09 + Math.random() * 0.82;
+        const ny = 0.11 + Math.random() * 0.78;
+        const px = nx * w, py = ny * h;
+        const clockD = Math.hypot(Math.max(cLeft - px, 0, px - cRight), Math.max(cTop - py, 0, py - cBottom)) - R;
+        let padD = Infinity;
+        for (const other of existing) {
+          const d = Math.hypot(px - other.nx * w, py - other.ny * h) - (R + other.r0 * k);
+          if (d < padD) padD = d;
         }
-        const rot = Math.random() * Math.PI * 2;
-        const flower = Math.random() < 0.55 ? {
-          color: Math.floor(Math.random() * 5), // 0: pink, 1: white, 2: yellow, 3: coral, 4: lavender
-          petals: 6 + Math.floor(Math.random() * 3),
-          rot: Math.random() * Math.PI * 2,
-          scale: 0.42 + Math.random() * 0.07,
-          ang: rot + Math.PI + (Math.random() - 0.5) * 0.9, // sit opposite the V-notch
-          off: 0.08 + Math.random() * 0.13
-        } : null;
-        pads.push({
-          nx: best.nx, ny: best.ny, r0, rot,
-          seed: Math.floor(Math.random() * 1e6),
-          phase: Math.random() * Math.PI * 2,
-          flower,
-          wobble: { born: -99, power: 0, centerBias: 0, ix: 0, iy: 0, px: 0, py: 0, rotDir: 1 },
-          lastClick: -99,
-          sinking: null,
-          collapsing: false
-        });
+        const margin = Math.min(px - R, w - px - R, py - R, h - py - R);
+        const score = Math.min(clockD - 24 * k, padD - 32 * k, margin);
+        if (score > bestScore) { bestScore = score; best = { nx, ny }; }
+        if (clockD > 24 * k && padD > 36 * k && margin > 8) break;
       }
+      const rot = Math.random() * Math.PI * 2;
+      const flower = Math.random() < 0.55 ? {
+        color: Math.floor(Math.random() * 5),
+        petals: 6 + Math.floor(Math.random() * 3),
+        rot: Math.random() * Math.PI * 2,
+        scale: 0.42 + Math.random() * 0.07,
+        ang: rot + Math.PI + (Math.random() - 0.5) * 0.9,
+        off: 0.08 + Math.random() * 0.13
+      } : null;
+      return {
+        nx: best.nx, ny: best.ny, r0, rot,
+        seed: Math.floor(Math.random() * 1e6),
+        phase: Math.random() * Math.PI * 2,
+        flower,
+        wobble: { born: -99, power: 0, centerBias: 0, ix: 0, iy: 0, px: 0, py: 0, rotDir: 1 },
+        lastClick: -99,
+        sinking: null,
+        collapsing: false,
+        regrow
+      };
+    }
+
+    /* 1–3 lily pads at random positions per tab, avoiding the center clock area and each other. */
+    function makePads() {
+      pads = [];
+      regrowAt = -1;
+      const n = 1 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < n; i++) pads.push(spawnPad(pads));
     }
 
     function size(w, h) {
@@ -558,26 +563,34 @@
         sx *= shrink; sy *= shrink;
         cy += 5 * K * e;
       }
-      return { cx, cy, R, sx, sy, rotOff, env, bounce, rock, sinkU };
+      let regrowU = 1;
+      if (lp.regrow) {
+        regrowU = clamp((t - lp.regrow.born) / lp.regrow.dur, 0, 1);
+        const bud = 0.18 + 0.82 * sstep(0, 1, regrowU);
+        sx *= bud; sy *= bud;
+      }
+      return { cx, cy, R, sx, sy, rotOff, env, bounce, rock, sinkU, regrowU };
     }
 
     function rasterizePad(lp, pose) {
-      const { cx, cy, R, sx, sy, rotOff, env, bounce, rock, sinkU } = pose;
+      const { cx, cy, R, sx, sy, rotOff, env, bounce, rock, sinkU, regrowU } = pose;
       const reach = R * 1.16 * Math.max(sx, sy, 1);
       const c0 = Math.max(0, Math.floor((cx - reach) / cw)), c1 = Math.min(cols - 1, Math.floor((cx + reach) / cw));
       const r0 = Math.max(0, Math.floor((cy - reach) / ch)), r1 = Math.min(rows - 1, Math.floor((cy + reach) / ch));
       if (c0 > c1 || r0 > r1) return;
       const lx = -0.6, ly = -0.8;
-      const alphaBase = (P.dark ? 0.9789 : 0.9858) * Math.pow(1 - sinkU, 1.15);
+      const regrowAlpha = regrowU < 1 ? 0.25 + 0.75 * sstep(0, 0.75, regrowU) : 1;
+      const alphaBase = (P.dark ? 0.9789 : 0.9858) * Math.pow(1 - sinkU, 1.15) * regrowAlpha;
       if (alphaBase <= 0.01) return;
       const lift = clamp(1 + bounce * 0.65, 0.35, 1.35);
       const sdc = Math.max(1, Math.round(2 * lift)), sdr = Math.max(0, Math.round(1 * lift));
       const vCount = 8, rot = lp.rot + rotOff;
 
       const fl = lp.flower, w = lp.wobble;
+      const flBloom = regrowU < 1 ? sstep(0.42, 1, regrowU) : 1;
       const fx = fl ? cx + Math.cos(fl.ang + rotOff) * R * fl.off * sx + (bounce * 1.8 * w.px + rock * 2.4 * w.ix) * K : 0;
       const fy = fl ? cy + Math.sin(fl.ang + rotOff) * R * fl.off * sy + (bounce * 1.8 * w.py + rock * 2.4 * w.iy) * K : 0;
-      const fR = fl ? Math.max(cw * 1.85, R * fl.scale) * (1 + 0.08 * bounce) : 0;
+      const fR = fl && flBloom > 0.05 ? Math.max(cw * (regrowU < 1 ? 1.1 : 1.85), R * fl.scale * flBloom) * (1 + 0.08 * bounce) : 0;
       const fPal = fl ? P.flowers[fl.color % P.flowers.length] : null;
 
       for (let r = r0; r <= r1; r++) {
@@ -647,7 +660,7 @@
           }
 
           /* Water lily flower resting on top of the lily pad. */
-          if (fl) {
+          if (fl && fR > 0) {
             const fGot = flowerSample(fl, fx, fy, fR, mx, my);
             let fHits = fGot && fGot.inside ? 1 : 0;
             if (Math.hypot(mx - fx, my - fy) <= fR * 1.35) {
@@ -694,6 +707,11 @@
             }
           }
 
+          if (regrowU < 1) {
+            const surf = sstep(0, 0.8, regrowU);
+            leafTile = mixC(P.water, leafTile, surf);
+            gC = mixC(P.water, gC, surf);
+          }
           if (sinkU > 0) {
             const sub = sstep(0, 1, sinkU);
             const wash = clamp((rn - (1 - sub * 1.15)) * 2.2, 0, 1);
@@ -725,7 +743,7 @@
 
           if (cover >= 0.6 && r + sdr < rows && c + sdc < cols) {
             const si = (r + sdr) * cols + (c + sdc);
-            shade[si] = Math.max(shade[si], (P.dark ? 0.42 : 0.18) * (1 - sinkU));
+            shade[si] = Math.max(shade[si], (P.dark ? 0.42 : 0.18) * (1 - sinkU) * (regrowU < 1 ? sstep(0.3, 1, regrowU) : 1));
           }
         }
       }
@@ -1278,7 +1296,22 @@
           }
         }
       }
-      for (let j = pads.length - 1; j >= 0; j--) if (pads[j].sinking && t - pads[j].sinking.born >= pads[j].sinking.dur) pads.splice(j, 1);
+      for (let j = pads.length - 1; j >= 0; j--) {
+        const lp = pads[j];
+        if (lp.regrow && t - lp.regrow.born >= lp.regrow.dur) lp.regrow = null;
+        if (lp.sinking && t - lp.sinking.born >= lp.sinking.dur) pads.splice(j, 1);
+      }
+      if (pads.length === 0) {
+        if (regrowAt < 0) regrowAt = t + 25 + Math.random() * 5;
+        else if (t >= regrowAt) {
+          const bud = spawnPad(pads, { born: t, dur: 4.5 });
+          pads.push(bud);
+          regrowAt = -1;
+          rings.push({ x: bud.nx * Math.max(1, vw), y: bud.ny * Math.max(1, vh), born: t, k: K * 0.65, small: true, tiny: true });
+        }
+      } else {
+        regrowAt = -1;
+      }
       for (let j = collapses.length - 1; j >= 0; j--) {
         const col = collapses[j], u = (t - col.born) / col.dur;
         if (!col.plopped && u >= 0.82) {
@@ -1363,7 +1396,8 @@
         }
         for (const p of padPos) {
           const raw = 0.12 + 0.88 * sstep(0, padFade, padEdgeDist(p.lp, p.cx, p.cy, p.R, x, y, p.sx, p.sy, p.rotOff));
-          const pd = lerp(raw, 1, p.sinkU);
+          const vis = (1 - p.sinkU) * (p.regrowU < 1 ? sstep(0.15, 0.9, p.regrowU) : 1);
+          const pd = lerp(1, raw, vis);
           if (pd < dMin) dMin = pd;
         }
         return dMin;
@@ -1429,6 +1463,7 @@
 
     /* From scratch: the shoal, then a few seconds of swimming so it starts in natural curves. */
     function reset() {
+      regrowAt = -1;
       makeFish();
       makePads();
       paws.length = rings.length = drops.length = food.length = bubbles.length = collapses.length = 0;
