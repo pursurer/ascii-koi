@@ -172,6 +172,7 @@
     let tileRGB, tileA, glyphRGB, glyphA, glyphCode, shade, wake, wakeTmp, tintRGB, tintA;
     const touched = [];
     let fish = [];
+    let pads = [];
     const paws = [], rings = [], drops = [], food = [], bubbles = [];
     /* events for a film: { at, fn } run when the simulation passes them */
     const plan = [];
@@ -195,6 +196,46 @@
           appetite: h2(seed, 5), fullUntil: 0, rise: 0, kick: 0, meal: null
         };
       });
+    }
+
+    /* 1–3 lily pads at random positions per tab, avoiding the center clock area and each other. */
+    function makePads() {
+      pads = [];
+      const n = 1 + Math.floor(Math.random() * 3);
+      const w = Math.max(1, vw), h = Math.max(1, vh), k = K;
+      const box = opts.dim ? opts.dim() : null;
+      const cw0 = Math.min(w * 0.62, 760), ch0 = Math.min(h * 0.42, 340);
+      const cLeft = box ? Math.min(box.left, (w - cw0) / 2) : (w - cw0) / 2;
+      const cRight = box ? Math.max(box.right, (w + cw0) / 2) : (w + cw0) / 2;
+      const cTop = box ? Math.min(box.top, (h - ch0) / 2) : (h - ch0) / 2;
+      const cBottom = box ? Math.max(box.bottom, (h + ch0) / 2) : (h + ch0) / 2;
+
+      for (let i = 0; i < n; i++) {
+        const r0 = 40 + Math.random() * 18; // diameter ~80–116 * K (similar to or slightly smaller than a koi)
+        const R = r0 * k;
+        let best = null, bestScore = -Infinity;
+        for (let attempt = 0; attempt < 48; attempt++) {
+          const nx = 0.09 + Math.random() * 0.82;
+          const ny = 0.11 + Math.random() * 0.78;
+          const px = nx * w, py = ny * h;
+          const clockD = Math.hypot(Math.max(cLeft - px, 0, px - cRight), Math.max(cTop - py, 0, py - cBottom)) - R;
+          let padD = Infinity;
+          for (const other of pads) {
+            const d = Math.hypot(px - other.nx * w, py - other.ny * h) - (R + other.r0 * k);
+            if (d < padD) padD = d;
+          }
+          const margin = Math.min(px - R, w - px - R, py - R, h - py - R);
+          const score = Math.min(clockD - 24 * k, padD - 32 * k, margin);
+          if (score > bestScore) { bestScore = score; best = { nx, ny }; }
+          if (clockD > 24 * k && padD > 36 * k && margin > 8) break;
+        }
+        pads.push({
+          nx: best.nx, ny: best.ny, r0,
+          rot: Math.random() * Math.PI * 2,
+          seed: Math.floor(Math.random() * 1e6),
+          phase: Math.random() * Math.PI * 2
+        });
+      }
     }
 
     function size(w, h) {
@@ -434,6 +475,136 @@
           if (!tileA[i] && !glyphA[i]) touched.push(i);
           if (tile) { tileRGB[i] = pack(tile); tileA[i] = tA * dim; }
           if (gC) { glyphRGB[i] = pack(gC); glyphA[i] = gA * dim; glyphCode[i] = g.charCodeAt(0); }
+        }
+      }
+    }
+
+    function padSample(lp, cx, cy, R, px, py) {
+      const dx = px - cx, dy = py - cy, d = Math.hypot(dx, dy);
+      if (d > R * 1.12) return null;
+      const ang = Math.atan2(dy, dx);
+      const da = Math.atan2(Math.sin(ang - lp.rot), Math.cos(ang - lp.rot));
+      const wob = 1 + 0.045 * Math.sin(ang * 3 + lp.seed) + 0.025 * Math.cos(ang * 5 - lp.seed * 0.7);
+      const outerR = R * wob;
+      const rn = d / outerR;
+      const notchHalf = 0.05 + 0.22 * sstep(0.06, 0.38, rn);
+      const lobeDip = 0.09 * Math.exp(-(((Math.abs(da) - notchHalf) / 0.14) ** 2));
+      const rimR = outerR * (1 - lobeDip);
+      const inNotch = rn >= 0.08 && Math.abs(da) <= notchHalf;
+      return { inside: d <= rimR && !inNotch, dx, dy, d, rn, da, rimR, notchHalf, inNotch };
+    }
+
+    function padEdgeDist(lp, cx, cy, R, px, py) {
+      const dx = px - cx, dy = py - cy, d = Math.hypot(dx, dy);
+      if (d > R * 1.6) return d - R;
+      const ang = Math.atan2(dy, dx);
+      const da = Math.atan2(Math.sin(ang - lp.rot), Math.cos(ang - lp.rot));
+      const wob = 1 + 0.045 * Math.sin(ang * 3 + lp.seed) + 0.025 * Math.cos(ang * 5 - lp.seed * 0.7);
+      const outerR = R * wob;
+      const rn = d / outerR;
+      const notchHalf = 0.05 + 0.22 * sstep(0.06, 0.38, rn);
+      const lobeDip = 0.09 * Math.exp(-(((Math.abs(da) - notchHalf) / 0.14) ** 2));
+      const rimR = outerR * (1 - lobeDip);
+      if (rn >= 0.08 && Math.abs(da) <= notchHalf && d <= rimR) {
+        return Math.max(0, d * Math.sin(notchHalf - Math.abs(da)) * 0.7);
+      }
+      return Math.max(0, d - rimR);
+    }
+
+    function rasterizePad(lp, cx, cy, R) {
+      const reach = R * 1.14;
+      const c0 = Math.max(0, Math.floor((cx - reach) / cw)), c1 = Math.min(cols - 1, Math.floor((cx + reach) / cw));
+      const r0 = Math.max(0, Math.floor((cy - reach) / ch)), r1 = Math.min(rows - 1, Math.floor((cy + reach) / ch));
+      if (c0 > c1 || r0 > r1) return;
+      const lx = -0.6, ly = -0.8;
+      const alphaBase = P.dark ? 0.92 : 0.94;
+      const sdc = 2, sdr = 1;
+      const vCount = 8;
+
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const x = c * cw, y = r * ch, mx = x + cw / 2, my = y + ch / 2;
+          const got = padSample(lp, cx, cy, R, mx, my);
+          let hits = got && got.inside ? 1 : 0;
+          for (let q = 0; q < SUB.length; q += 2) {
+            const sub = padSample(lp, cx, cy, R, x + SUB[q] * cw, y + SUB[q + 1] * ch);
+            if (sub && sub.inside) hits++;
+          }
+          if (!hits) continue;
+
+          const cover = hits / 5, i = r * cols + c;
+          const dx = mx - cx, dy = my - cy, d = Math.hypot(dx, dy) || 1;
+          const rn = got ? got.rn : clamp(d / R, 0, 1);
+          const da = got ? got.da : Math.atan2(Math.sin(Math.atan2(dy, dx) - lp.rot), Math.cos(Math.atan2(dy, dx) - lp.rot));
+          const notchHalf = got ? got.notchHalf : 0.27;
+          const nx = dx / d, ny = dy / d;
+          const lightDot = nx * lx + ny * ly;
+          const surfNoise = (noise(dx / (14 * K) + lp.seed, dy / (14 * K), lp.seed) - 0.5) * 0.16;
+          const lit = clamp(0.84 + 0.18 * lightDot * rn + 0.1 * (1 - rn) + surfNoise, 0.65, 1.24);
+
+          const nearRim = rn > 0.84;
+          const nearNotch = rn > 0.14 && Math.abs(Math.abs(da) - notchHalf) < 0.14;
+          const veinDist = Math.abs(Math.sin((da - Math.PI) * vCount * 0.5)) * d;
+          const onVein = rn > 0.14 && rn < 0.85 && !nearNotch && veinDist < cw * 0.4;
+
+          let leafTile = mul(mixC(P.pad.leaf, P.pad.hi, clamp(0.35 + 0.45 * lightDot * rn, 0, 1)), lit);
+          if (rn < 0.14) leafTile = mixC(leafTile, P.pad.hub, 0.55);
+          else if (nearRim || nearNotch) leafTile = mixC(leafTile, lightDot > 0 ? P.pad.hi : P.pad.edge, 0.42);
+
+          let g = " ", gC = P.pad.vein, gA = (P.dark ? 0.65 : 0.55) * alphaBase;
+          if (rn < 0.12) {
+            g = "*"; gC = P.pad.hub; gA = 0.85 * alphaBase;
+          } else if (nearRim) {
+            g = lineGlyph(-dy, dx);
+            gC = lightDot > 0.1 ? P.pad.vein : P.pad.edge;
+            gA = (P.dark ? 0.72 : 0.65) * alphaBase;
+          } else if (nearNotch) {
+            const sideA = lp.rot + Math.sign(da) * 0.26;
+            g = lineGlyph(Math.cos(sideA), Math.sin(sideA));
+            gC = P.pad.edge; gA = 0.68 * alphaBase;
+          } else if (onVein) {
+            g = lineGlyph(dx, dy);
+            gC = P.pad.vein; gA = (P.dark ? 0.56 : 0.5) * alphaBase;
+          } else {
+            const idx = clamp(1 + Math.round((1.12 - lit) / 0.47 * 5), 1, 7);
+            g = RAMP[idx];
+            gC = mul(P.pad.leaf, P.dark ? 1.35 : 0.62);
+            gA = 0.48 * alphaBase;
+          }
+
+          /* Koi swimming underneath softly tint the lily pad cells with their faded colour. */
+          if (tintA[i] > 0) {
+            const tc = tintRGB[i];
+            const koiCol = [(tc >> 16) & 255, (tc >> 8) & 255, tc & 255];
+            const kFade = clamp(tintA[i], 0, 1) * (P.dark ? 0.46 : 0.4);
+            leafTile = mixC(leafTile, koiCol, kFade);
+            gC = mixC(gC, koiCol, kFade * 0.85);
+          }
+
+          const wasEmpty = !tileA[i] && !glyphA[i];
+          if (wasEmpty) touched.push(i);
+
+          if (!wasEmpty && tileA[i] > 0 && cover < 0.55) {
+            const oc = tileRGB[i];
+            const oldTile = [(oc >> 16) & 255, (oc >> 8) & 255, oc & 255];
+            const bk = clamp(cover * 1.4, 0, 1);
+            tileRGB[i] = pack(mixC(oldTile, leafTile, bk));
+            tileA[i] = Math.max(tileA[i], bk * alphaBase);
+          } else {
+            tileRGB[i] = pack(leafTile);
+            tileA[i] = (cover >= 0.6 ? 1 : cover * 1.4) * alphaBase;
+          }
+
+          if (g !== " " && (cover >= 0.4 || wasEmpty)) {
+            glyphRGB[i] = pack(gC);
+            glyphA[i] = gA * Math.min(1, cover * 1.35);
+            glyphCode[i] = g.charCodeAt(0);
+          }
+
+          if (cover >= 0.6 && r + sdr < rows && c + sdc < cols) {
+            const si = (r + sdr) * cols + (c + sdc);
+            shade[si] = Math.max(shade[si], P.dark ? 0.42 : 0.18);
+          }
         }
       }
     }
@@ -746,7 +917,20 @@
         /* fins read by value, as grey sharks do: lighter than dark water, darker than light water */
         fin: dark ? mixC(light, water, 0.25) : mixC(water, black, 0.34),
         dot: dark ? light : ink,
-        food: dark ? [206, 142, 74] : [150, 92, 40]
+        food: dark ? [206, 142, 74] : [150, 92, 40],
+        pad: dark ? {
+          leaf: mixC([48, 92, 64], water, 0.14),
+          hi: mixC([84, 134, 92], water, 0.08),
+          vein: mixC([108, 156, 110], light, 0.15),
+          edge: mixC([32, 64, 44], water, 0.2),
+          hub: [132, 162, 108]
+        } : {
+          leaf: mixC([126, 154, 114], water, 0.12),
+          hi: mixC([160, 184, 140], water, 0.08),
+          vein: mixC([82, 112, 74], ink, 0.12),
+          edge: mixC([68, 96, 62], ink, 0.18),
+          hub: [152, 156, 98]
+        }
       };
       const scheme = (red, white, black) => ({ red, white, black, fin: dark ? mixC(white, water, 0.25) : P.fin });
       P.koi = {
@@ -761,14 +945,29 @@
       for (const i of touched) { tileA[i] = 0; glyphA[i] = 0; tintA[i] = 0; }
       touched.length = 0;
       shade.fill(0);
-      /* Koi fade under the title and ease back in around it: a clear space for the clock, and the letters take on their colour. */
-      const box = opts.dim ? opts.dim() : null, pad = cw * 8;
-      const dimAt = box ? (x, y) => {
-        const d = Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom));
-        return 0.1 + 0.9 * sstep(0, pad, d);
-      } : () => 1;
+      const padPos = pads.map(lp => ({
+        lp,
+        cx: lp.nx * vw + Math.sin(t * 0.55 + lp.phase) * 1.8 * K,
+        cy: lp.ny * vh + Math.cos(t * 0.42 + lp.phase * 1.3) * 1.2 * K,
+        R: lp.r0 * K
+      }));
+      /* Koi fade under the title and lily pads, then ease back up after crossing them. */
+      const box = opts.dim ? opts.dim() : null, pad = cw * 8, padFade = cw * 4.5;
+      const dimAt = (x, y) => {
+        let dMin = 1;
+        if (box) {
+          const d = Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom));
+          dMin = 0.1 + 0.9 * sstep(0, pad, d);
+        }
+        for (const p of padPos) {
+          const pd = 0.12 + 0.88 * sstep(0, padFade, padEdgeDist(p.lp, p.cx, p.cy, p.R, x, y));
+          if (pd < dMin) dMin = pd;
+        }
+        return dMin;
+      };
       const order = fish.filter(f => f.seen > 0).sort((a, b) => a.depth - b.depth);
       for (const f of order) rasterize(f, dimAt);
+      for (const p of padPos) rasterizePad(p.lp, p.cx, p.cy, p.R);
       rasterDrops();
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -827,6 +1026,7 @@
     /* From scratch: the shoal, then a few seconds of swimming so it starts in natural curves. */
     function reset() {
       makeFish();
+      makePads();
       paws.length = rings.length = drops.length = food.length = bubbles.length = 0;
       wake.fill(0); wakeTmp.fill(0);
       t = 0;
