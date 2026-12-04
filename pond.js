@@ -242,7 +242,8 @@
           nx: best.nx, ny: best.ny, r0, rot,
           seed: Math.floor(Math.random() * 1e6),
           phase: Math.random() * Math.PI * 2,
-          flower
+          flower,
+          wobble: { born: -99, power: 0, centerBias: 0, ix: 0, iy: 0, px: 0, py: 0, rotDir: 1 }
         });
       }
     }
@@ -488,11 +489,11 @@
       }
     }
 
-    function padSample(lp, cx, cy, R, px, py) {
-      const dx = px - cx, dy = py - cy, d = Math.hypot(dx, dy);
+    function padSample(lp, cx, cy, R, px, py, sx = 1, sy = 1, rotOff = 0) {
+      const dx = (px - cx) / sx, dy = (py - cy) / sy, d = Math.hypot(dx, dy);
       if (d > R * 1.12) return null;
-      const ang = Math.atan2(dy, dx);
-      const da = Math.atan2(Math.sin(ang - lp.rot), Math.cos(ang - lp.rot));
+      const ang = Math.atan2(dy, dx), rot = lp.rot + rotOff;
+      const da = Math.atan2(Math.sin(ang - rot), Math.cos(ang - rot));
       const wob = 1 + 0.045 * Math.sin(ang * 3 + lp.seed) + 0.025 * Math.cos(ang * 5 - lp.seed * 0.7);
       const outerR = R * wob;
       const rn = d / outerR;
@@ -503,11 +504,11 @@
       return { inside: d <= rimR && !inNotch, dx, dy, d, rn, da, rimR, notchHalf, inNotch };
     }
 
-    function padEdgeDist(lp, cx, cy, R, px, py) {
-      const dx = px - cx, dy = py - cy, d = Math.hypot(dx, dy);
+    function padEdgeDist(lp, cx, cy, R, px, py, sx = 1, sy = 1, rotOff = 0) {
+      const dx = (px - cx) / sx, dy = (py - cy) / sy, d = Math.hypot(dx, dy);
       if (d > R * 1.6) return d - R;
-      const ang = Math.atan2(dy, dx);
-      const da = Math.atan2(Math.sin(ang - lp.rot), Math.cos(ang - lp.rot));
+      const ang = Math.atan2(dy, dx), rot = lp.rot + rotOff;
+      const da = Math.atan2(Math.sin(ang - rot), Math.cos(ang - rot));
       const wob = 1 + 0.045 * Math.sin(ang * 3 + lp.seed) + 0.025 * Math.cos(ang * 5 - lp.seed * 0.7);
       const outerR = R * wob;
       const rn = d / outerR;
@@ -529,43 +530,66 @@
       return { inside: fd <= petalR, fdx, fdy, fd, pw, petalR, frn: fd / (petalR || 1) };
     }
 
-    function rasterizePad(lp, cx, cy, R) {
-      const reach = R * 1.14;
+    function padPose(lp) {
+      let cx = lp.nx * vw + Math.sin(t * 0.55 + lp.phase) * 1.8 * K;
+      let cy = lp.ny * vh + Math.cos(t * 0.42 + lp.phase * 1.3) * 1.2 * K;
+      const R = lp.r0 * K;
+      let sx = 1, sy = 1, rotOff = 0, env = 0, bounce = 0, rock = 0;
+      const w = lp.wobble, age = t - w.born;
+      if (w.power > 0 && age >= 0 && age < 2.8) {
+        env = w.power * Math.exp(-1.9 * age);
+        const freq = 14;
+        bounce = -Math.cos(age * freq) * env;
+        rock = Math.sin(age * freq * 0.82) * env;
+        sx = 1 + 0.13 * bounce + 0.08 * rock * w.ix;
+        sy = 1 + 0.13 * bounce - 0.08 * rock * w.iy;
+        rotOff = 0.16 * rock * w.rotDir;
+        cx += (w.ix * 6 + w.px * 4) * K * bounce + (w.iy * 3.5) * K * rock;
+        cy += (w.iy * 6 + w.py * 4) * K * bounce - (w.ix * 3.5) * K * rock;
+      }
+      return { cx, cy, R, sx, sy, rotOff, env, bounce, rock };
+    }
+
+    function rasterizePad(lp, pose) {
+      const { cx, cy, R, sx, sy, rotOff, env, bounce, rock } = pose;
+      const reach = R * 1.16 * Math.max(sx, sy, 1);
       const c0 = Math.max(0, Math.floor((cx - reach) / cw)), c1 = Math.min(cols - 1, Math.floor((cx + reach) / cw));
       const r0 = Math.max(0, Math.floor((cy - reach) / ch)), r1 = Math.min(rows - 1, Math.floor((cy + reach) / ch));
       if (c0 > c1 || r0 > r1) return;
       const lx = -0.6, ly = -0.8;
       const alphaBase = P.dark ? 0.9789 : 0.9858;
-      const sdc = 2, sdr = 1;
-      const vCount = 8;
+      const lift = clamp(1 + bounce * 0.65, 0.35, 1.35);
+      const sdc = Math.max(1, Math.round(2 * lift)), sdr = Math.max(0, Math.round(1 * lift));
+      const vCount = 8, rot = lp.rot + rotOff;
 
-      const fl = lp.flower;
-      const fx = fl ? cx + Math.cos(fl.ang) * R * fl.off : 0;
-      const fy = fl ? cy + Math.sin(fl.ang) * R * fl.off : 0;
-      const fR = fl ? Math.max(cw * 1.85, R * fl.scale) : 0;
+      const fl = lp.flower, w = lp.wobble;
+      const fx = fl ? cx + Math.cos(fl.ang + rotOff) * R * fl.off * sx + (bounce * 1.8 * w.px + rock * 2.4 * w.ix) * K : 0;
+      const fy = fl ? cy + Math.sin(fl.ang + rotOff) * R * fl.off * sy + (bounce * 1.8 * w.py + rock * 2.4 * w.iy) * K : 0;
+      const fR = fl ? Math.max(cw * 1.85, R * fl.scale) * (1 + 0.08 * bounce) : 0;
       const fPal = fl ? P.flowers[fl.color % P.flowers.length] : null;
 
       for (let r = r0; r <= r1; r++) {
         for (let c = c0; c <= c1; c++) {
           const x = c * cw, y = r * ch, mx = x + cw / 2, my = y + ch / 2;
-          const got = padSample(lp, cx, cy, R, mx, my);
+          const got = padSample(lp, cx, cy, R, mx, my, sx, sy, rotOff);
           let hits = got && got.inside ? 1 : 0;
           for (let q = 0; q < SUB.length; q += 2) {
-            const sub = padSample(lp, cx, cy, R, x + SUB[q] * cw, y + SUB[q + 1] * ch);
+            const sub = padSample(lp, cx, cy, R, x + SUB[q] * cw, y + SUB[q + 1] * ch, sx, sy, rotOff);
             if (sub && sub.inside) hits++;
           }
           if (!hits) continue;
 
           const cover = hits / 5, i = r * cols + c;
-          const dx = mx - cx, dy = my - cy, d = Math.hypot(dx, dy) || 1;
+          const dx = got ? got.dx : (mx - cx) / sx, dy = got ? got.dy : (my - cy) / sy;
+          const d = Math.hypot(dx, dy) || 1;
           const rn = got ? got.rn : clamp(d / R, 0, 1);
-          const da = got ? got.da : Math.atan2(Math.sin(Math.atan2(dy, dx) - lp.rot), Math.cos(Math.atan2(dy, dx) - lp.rot));
+          const da = got ? got.da : Math.atan2(Math.sin(Math.atan2(dy, dx) - rot), Math.cos(Math.atan2(dy, dx) - rot));
           const rimR = got ? got.rimR : R;
           const notchHalf = got ? got.notchHalf : 0.27;
           const nx = dx / d, ny = dy / d;
           const lightDot = nx * lx + ny * ly;
           const surfNoise = (noise(dx / (11 * K) + lp.seed, dy / (11 * K), lp.seed) - 0.5) * 0.14;
-          const lit = clamp(0.88 + 0.16 * lightDot * rn + 0.08 * (1 - rn) + surfNoise, 0.72, 1.2);
+          const lit = clamp(0.88 + 0.16 * lightDot * rn + 0.08 * (1 - rn) + surfNoise + 0.12 * bounce, 0.7, 1.24);
 
           const nearRim = d > rimR - cw * 0.95;
           const nearNotch = rn > 0.16 && Math.abs(Math.abs(da) - notchHalf) * d < cw * 0.9;
@@ -575,6 +599,7 @@
           let leafTile = mul(mixC(P.pad.leaf, P.pad.hi, clamp(0.36 + 0.44 * lightDot * rn, 0, 1)), lit);
           if (d < cw * 0.85) leafTile = mixC(leafTile, P.pad.hub, 0.52);
           else if (nearRim || nearNotch) leafTile = mixC(leafTile, lightDot > 0 ? P.pad.hi : P.pad.edge, 0.44);
+          if (bounce < -0.05) leafTile = mixC(leafTile, P.water, clamp(-bounce * 0.32, 0, 0.28));
 
           let g = " ", gC = P.pad.vein, gA = (P.dark ? 0.74 : 0.65) * alphaBase;
           if (d < cw * 0.85) {
@@ -584,7 +609,7 @@
             gC = lightDot > 0.1 ? P.pad.vein : P.pad.edge;
             gA = (P.dark ? 0.8 : 0.74) * alphaBase;
           } else if (nearNotch) {
-            const sideA = lp.rot + Math.sign(da) * 0.26;
+            const sideA = rot + Math.sign(da) * 0.26;
             g = lineGlyph(Math.cos(sideA), Math.sin(sideA));
             gC = P.pad.edge; gA = 0.76 * alphaBase;
           } else if (onVein) {
@@ -595,6 +620,9 @@
             g = RAMP[idx];
             gC = mul(P.pad.leaf, P.dark ? 1.42 : 0.58);
             gA = 0.52 * alphaBase;
+          }
+          if (env > 0.35 && nearRim && h2(c + Math.floor(t * 16), r) < env * 0.28) {
+            g = "~"; gC = P.dot; gA = 0.82;
           }
 
           /* Gentle faded koi tint through the leaf, keeping the green clearly visible. */
@@ -689,8 +717,24 @@
       if (paws.length >= 3 || !water(x, y)) return false;
       const k = K, fromTop = y <= vh - y;
       const ex = x, ey = fromTop ? -46 * k : vh + 46 * k;
+      let padHit = null;
+      for (const lp of pads) {
+        const pose = padPose(lp);
+        const s = padSample(lp, pose.cx, pose.cy, pose.R, x, y, pose.sx, pose.sy, pose.rotOff);
+        if (s && s.inside) {
+          const centerBias = 1 - sstep(0.28, 0.88, s.rn);
+          padHit = {
+            lp,
+            power: 0.3 + 0.7 * centerBias,
+            centerBias,
+            dx: clamp(s.dx / pose.R, -1, 1),
+            dy: clamp(s.dy / pose.R, -1, 1)
+          };
+          break;
+        }
+      }
       /* which way it sways and shakes is left to chance */
-      paws.push({ x, y, k, ex, ey, leg: 30, side: h2(Math.round(x), Math.round(y)) < 0.5 ? -1 : 1, born: t, hit: false, flung: false, drips: 0 });
+      paws.push({ x, y, k, ex, ey, leg: 30, side: h2(Math.round(x), Math.round(y)) < 0.5 ? -1 : 1, born: t, hit: false, flung: false, drips: 0, padHit });
       return true;
     }
     /* Where a paw is in its catch: how far it is drawn back, how high, how it sways, how curled and how deep its toes are. */
@@ -714,8 +758,21 @@
     function splash(p) {
       p.hit = true;
       const s = pawPose(p), tip = tipOf(s) - 3, x = s.cx + s.ux * tip * s.k, y = s.cy + s.uy * tip * s.k;
-      rings.push({ x, y, born: t, k: p.k, small: false });
-      stamp(x, y, 4, 0.9);
+      const boost = p.padHit ? p.padHit.centerBias : 0;
+      if (p.padHit) {
+        const h = p.padHit, w = h.lp.wobble;
+        w.born = t;
+        w.power = h.power;
+        w.centerBias = h.centerBias;
+        w.ix = h.dx;
+        w.iy = h.dy;
+        w.px = s.ux;
+        w.py = s.uy;
+        w.rotDir = p.side;
+      }
+      rings.push({ x, y, born: t, k: p.k, small: false, boost, hitPads: p.padHit ? [p.padHit.lp] : [] });
+      if (boost > 0.45) rings.push({ x, y, born: t + 0.24, k: p.k, small: false, boost: boost * 0.6 });
+      stamp(x, y, Math.round(4 + 3 * boost), 0.9 + 0.4 * boost);
       const reach = 280 * p.k;
       const near = fish.slice(0, count()).map(f => ({ f, d: Math.hypot(headX(f) - x, headY(f) - y), hx: headX(f), hy: headY(f) })).sort((a, b) => a.d - b.d);
       near.forEach(({ f, d, hx, hy }, i) => {
@@ -866,16 +923,22 @@
     function ringAt(px, py) {
       let best = null;
       for (const g of rings) {
-        const age = t - g.born, life = 1 - age / (g.tiny ? 0.7 : g.small ? DROP_LIFE : RING_LIFE);
+        const boost = g.boost || 0;
+        const lifeMax = g.tiny ? 0.7 : g.small ? DROP_LIFE : RING_LIFE * (1 + 0.45 * boost);
+        const age = t - g.born, life = 1 - age / lifeMax;
         if (life <= 0 || age < 0) continue;
         const dx = px - g.x, dy = py - g.y, d = Math.hypot(dx, dy);
-        for (let j = 0; j < (g.small ? 1 : 2); j++) {
-          const ag = age - j * 0.38;
+        const countR = g.small ? 1 : boost > 0.35 ? 3 : 2;
+        for (let j = 0; j < countR; j++) {
+          const ag = age - j * (boost > 0.35 ? 0.3 : 0.38);
           if (ag <= 0) continue;
-          const R = (g.small ? ag * 34 + 4 : ag * 74 + 26) * g.k;
-          if (Math.abs(d - R) > cw * 0.62) continue;
-          const a = life ** 1.5 * (j ? 0.32 : g.tiny ? 0.28 : g.small ? 0.45 : 0.62);
-          if (!best || a > best.a) best = { a, g: j || g.tiny ? "·" : lineGlyph(-dy, dx) };
+          const R = (g.small ? ag * 34 + 4 : ag * (74 + 26 * boost) + 26) * g.k;
+          if (Math.abs(d - R) > cw * (0.62 + 0.24 * boost)) continue;
+          const baseA = j === 0 ? (g.tiny ? 0.28 : g.small ? 0.45 : 0.62 + 0.22 * boost)
+            : j === 1 ? (0.32 + 0.16 * boost) : (0.24 * boost);
+          const a = life ** 1.5 * baseA;
+          const glyph = g.tiny || j >= 2 || (j === 1 && boost <= 0.45) ? "·" : lineGlyph(-dy, dx);
+          if (!best || a > best.a) best = { a, g: glyph };
         }
       }
       return best;
@@ -966,7 +1029,41 @@
         stamp(d.x1, d.y1, 1, 0.5);
         drops.splice(j, 1);
       }
-      for (let j = rings.length - 1; j >= 0; j--) if (t - rings[j].born >= (rings[j].tiny ? 0.7 : rings[j].small ? DROP_LIFE : RING_LIFE)) rings.splice(j, 1);
+      for (let j = rings.length - 1; j >= 0; j--) {
+        const r = rings[j];
+        const boost = r.boost || 0;
+        const lifeMax = r.tiny ? 0.7 : r.small ? DROP_LIFE : RING_LIFE * (1 + 0.45 * boost);
+        const age = t - r.born;
+        if (age >= lifeMax) { rings.splice(j, 1); continue; }
+        if (!r.small && !r.tiny && r.hitPads && age > 0) {
+          const life = 1 - age / lifeMax;
+          if (life > 0.12) {
+            const waveR = (age * (74 + 26 * boost) + 26) * r.k;
+            for (const lp of pads) {
+              if (r.hitPads.includes(lp)) continue;
+              const pose = padPose(lp);
+              const dx = pose.cx - r.x, dy = pose.cy - r.y, dist = Math.hypot(dx, dy);
+              if (waveR >= dist - pose.R * 0.92) {
+                r.hitPads.push(lp);
+                const wavePower = clamp(0.28 * life * (1 + 0.3 * boost), 0.08, 0.34);
+                const w = lp.wobble, curAge = t - w.born;
+                const curEnv = (w.power > 0 && curAge >= 0 && curAge < 2.8) ? w.power * Math.exp(-1.9 * curAge) : 0;
+                if (wavePower > curEnv * 0.9) {
+                  const invD = 1 / (dist || 1), ux = dx * invD, uy = dy * invD;
+                  w.born = t;
+                  w.power = wavePower;
+                  w.centerBias = 0;
+                  w.ix = -ux * 0.65;
+                  w.iy = -uy * 0.65;
+                  w.px = -ux * 0.5;
+                  w.py = -uy * 0.5;
+                  w.rotDir = h2(Math.round(r.x), Math.round(pose.cx)) < 0.5 ? -1 : 1;
+                }
+              }
+            }
+          }
+        }
+      }
     }
 
     /* One fixed step of the whole pond. */
@@ -1031,12 +1128,7 @@
       for (const i of touched) { tileA[i] = 0; glyphA[i] = 0; tintA[i] = 0; }
       touched.length = 0;
       shade.fill(0);
-      const padPos = pads.map(lp => ({
-        lp,
-        cx: lp.nx * vw + Math.sin(t * 0.55 + lp.phase) * 1.8 * K,
-        cy: lp.ny * vh + Math.cos(t * 0.42 + lp.phase * 1.3) * 1.2 * K,
-        R: lp.r0 * K
-      }));
+      const padPos = pads.map(lp => ({ lp, ...padPose(lp) }));
       /* Koi fade under the title and lily pads, then ease back up after crossing them. */
       const box = opts.dim ? opts.dim() : null, pad = cw * 8, padFade = cw * 4.5;
       const dimAt = (x, y) => {
@@ -1046,14 +1138,14 @@
           dMin = 0.1 + 0.9 * sstep(0, pad, d);
         }
         for (const p of padPos) {
-          const pd = 0.12 + 0.88 * sstep(0, padFade, padEdgeDist(p.lp, p.cx, p.cy, p.R, x, y));
+          const pd = 0.12 + 0.88 * sstep(0, padFade, padEdgeDist(p.lp, p.cx, p.cy, p.R, x, y, p.sx, p.sy, p.rotOff));
           if (pd < dMin) dMin = pd;
         }
         return dMin;
       };
       const order = fish.filter(f => f.seen > 0).sort((a, b) => a.depth - b.depth);
       for (const f of order) rasterize(f, dimAt);
-      for (const p of padPos) rasterizePad(p.lp, p.cx, p.cy, p.R);
+      for (const p of padPos) rasterizePad(p.lp, p);
       rasterDrops();
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
