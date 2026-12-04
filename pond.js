@@ -211,7 +211,7 @@
       const cBottom = box ? Math.max(box.bottom, (h + ch0) / 2) : (h + ch0) / 2;
 
       for (let i = 0; i < n; i++) {
-        const r0 = 40 + Math.random() * 18; // diameter ~80–116 * K (similar to or slightly smaller than a koi)
+        const r0 = 33 + Math.random() * 5; // ~122–141px diameter at desktop scale, matching your screenshots
         const R = r0 * k;
         let best = null, bestScore = -Infinity;
         for (let attempt = 0; attempt < 48; attempt++) {
@@ -229,11 +229,20 @@
           if (score > bestScore) { bestScore = score; best = { nx, ny }; }
           if (clockD > 24 * k && padD > 36 * k && margin > 8) break;
         }
-        pads.push({
-          nx: best.nx, ny: best.ny, r0,
+        const rot = Math.random() * Math.PI * 2;
+        const flower = Math.random() < 0.55 ? {
+          color: Math.floor(Math.random() * 5), // 0: pink, 1: white, 2: yellow, 3: coral, 4: lavender
+          petals: 6 + Math.floor(Math.random() * 3),
           rot: Math.random() * Math.PI * 2,
+          scale: 0.42 + Math.random() * 0.07,
+          ang: rot + Math.PI + (Math.random() - 0.5) * 0.9, // sit opposite the V-notch
+          off: 0.08 + Math.random() * 0.13
+        } : null;
+        pads.push({
+          nx: best.nx, ny: best.ny, r0, rot,
           seed: Math.floor(Math.random() * 1e6),
-          phase: Math.random() * Math.PI * 2
+          phase: Math.random() * Math.PI * 2,
+          flower
         });
       }
     }
@@ -511,15 +520,30 @@
       return Math.max(0, d - rimR);
     }
 
+    function flowerSample(fl, fx, fy, fR, px, py) {
+      const fdx = px - fx, fdy = py - fy, fd = Math.hypot(fdx, fdy);
+      if (fd > fR * 1.1) return null;
+      const fang = Math.atan2(fdy, fdx);
+      const pw = Math.abs(Math.cos((fang - fl.rot) * fl.petals * 0.5));
+      const petalR = fR * (0.68 + 0.34 * Math.pow(pw, 0.75));
+      return { inside: fd <= petalR, fdx, fdy, fd, pw, petalR, frn: fd / (petalR || 1) };
+    }
+
     function rasterizePad(lp, cx, cy, R) {
       const reach = R * 1.14;
       const c0 = Math.max(0, Math.floor((cx - reach) / cw)), c1 = Math.min(cols - 1, Math.floor((cx + reach) / cw));
       const r0 = Math.max(0, Math.floor((cy - reach) / ch)), r1 = Math.min(rows - 1, Math.floor((cy + reach) / ch));
       if (c0 > c1 || r0 > r1) return;
       const lx = -0.6, ly = -0.8;
-      const alphaBase = P.dark ? 0.92 : 0.94;
+      const alphaBase = P.dark ? 0.9789 : 0.9858;
       const sdc = 2, sdr = 1;
       const vCount = 8;
+
+      const fl = lp.flower;
+      const fx = fl ? cx + Math.cos(fl.ang) * R * fl.off : 0;
+      const fy = fl ? cy + Math.sin(fl.ang) * R * fl.off : 0;
+      const fR = fl ? Math.max(cw * 1.85, R * fl.scale) : 0;
+      const fPal = fl ? P.flowers[fl.color % P.flowers.length] : null;
 
       for (let r = r0; r <= r1; r++) {
         for (let c = c0; c <= c1; c++) {
@@ -536,49 +560,98 @@
           const dx = mx - cx, dy = my - cy, d = Math.hypot(dx, dy) || 1;
           const rn = got ? got.rn : clamp(d / R, 0, 1);
           const da = got ? got.da : Math.atan2(Math.sin(Math.atan2(dy, dx) - lp.rot), Math.cos(Math.atan2(dy, dx) - lp.rot));
+          const rimR = got ? got.rimR : R;
           const notchHalf = got ? got.notchHalf : 0.27;
           const nx = dx / d, ny = dy / d;
           const lightDot = nx * lx + ny * ly;
-          const surfNoise = (noise(dx / (14 * K) + lp.seed, dy / (14 * K), lp.seed) - 0.5) * 0.16;
-          const lit = clamp(0.84 + 0.18 * lightDot * rn + 0.1 * (1 - rn) + surfNoise, 0.65, 1.24);
+          const surfNoise = (noise(dx / (11 * K) + lp.seed, dy / (11 * K), lp.seed) - 0.5) * 0.14;
+          const lit = clamp(0.88 + 0.16 * lightDot * rn + 0.08 * (1 - rn) + surfNoise, 0.72, 1.2);
 
-          const nearRim = rn > 0.84;
-          const nearNotch = rn > 0.14 && Math.abs(Math.abs(da) - notchHalf) < 0.14;
+          const nearRim = d > rimR - cw * 0.95;
+          const nearNotch = rn > 0.16 && Math.abs(Math.abs(da) - notchHalf) * d < cw * 0.9;
           const veinDist = Math.abs(Math.sin((da - Math.PI) * vCount * 0.5)) * d;
-          const onVein = rn > 0.14 && rn < 0.85 && !nearNotch && veinDist < cw * 0.4;
+          const onVein = !nearRim && !nearNotch && rn > 0.16 && veinDist < cw * 0.38;
 
-          let leafTile = mul(mixC(P.pad.leaf, P.pad.hi, clamp(0.35 + 0.45 * lightDot * rn, 0, 1)), lit);
-          if (rn < 0.14) leafTile = mixC(leafTile, P.pad.hub, 0.55);
-          else if (nearRim || nearNotch) leafTile = mixC(leafTile, lightDot > 0 ? P.pad.hi : P.pad.edge, 0.42);
+          let leafTile = mul(mixC(P.pad.leaf, P.pad.hi, clamp(0.36 + 0.44 * lightDot * rn, 0, 1)), lit);
+          if (d < cw * 0.85) leafTile = mixC(leafTile, P.pad.hub, 0.52);
+          else if (nearRim || nearNotch) leafTile = mixC(leafTile, lightDot > 0 ? P.pad.hi : P.pad.edge, 0.44);
 
-          let g = " ", gC = P.pad.vein, gA = (P.dark ? 0.65 : 0.55) * alphaBase;
-          if (rn < 0.12) {
-            g = "*"; gC = P.pad.hub; gA = 0.85 * alphaBase;
+          let g = " ", gC = P.pad.vein, gA = (P.dark ? 0.74 : 0.65) * alphaBase;
+          if (d < cw * 0.85) {
+            g = "*"; gC = P.pad.hub; gA = 0.86 * alphaBase;
           } else if (nearRim) {
             g = lineGlyph(-dy, dx);
             gC = lightDot > 0.1 ? P.pad.vein : P.pad.edge;
-            gA = (P.dark ? 0.72 : 0.65) * alphaBase;
+            gA = (P.dark ? 0.8 : 0.74) * alphaBase;
           } else if (nearNotch) {
             const sideA = lp.rot + Math.sign(da) * 0.26;
             g = lineGlyph(Math.cos(sideA), Math.sin(sideA));
-            gC = P.pad.edge; gA = 0.68 * alphaBase;
+            gC = P.pad.edge; gA = 0.76 * alphaBase;
           } else if (onVein) {
             g = lineGlyph(dx, dy);
-            gC = P.pad.vein; gA = (P.dark ? 0.56 : 0.5) * alphaBase;
+            gC = P.pad.vein; gA = (P.dark ? 0.64 : 0.58) * alphaBase;
           } else {
-            const idx = clamp(1 + Math.round((1.12 - lit) / 0.47 * 5), 1, 7);
+            const idx = clamp(1 + Math.round((1.12 - lit) / 0.42 * 5), 1, 6);
             g = RAMP[idx];
-            gC = mul(P.pad.leaf, P.dark ? 1.35 : 0.62);
-            gA = 0.48 * alphaBase;
+            gC = mul(P.pad.leaf, P.dark ? 1.42 : 0.58);
+            gA = 0.52 * alphaBase;
           }
 
-          /* Koi swimming underneath softly tint the lily pad cells with their faded colour. */
+          /* Gentle faded koi tint through the leaf, keeping the green clearly visible. */
           if (tintA[i] > 0) {
             const tc = tintRGB[i];
             const koiCol = [(tc >> 16) & 255, (tc >> 8) & 255, tc & 255];
-            const kFade = clamp(tintA[i], 0, 1) * (P.dark ? 0.46 : 0.4);
+            const kFade = clamp(tintA[i], 0, 1) * (P.dark ? 0.19 : 0.17);
             leafTile = mixC(leafTile, koiCol, kFade);
-            gC = mixC(gC, koiCol, kFade * 0.85);
+            gC = mixC(gC, koiCol, kFade * 0.45);
+          }
+
+          /* Water lily flower resting on top of the lily pad. */
+          if (fl) {
+            const fGot = flowerSample(fl, fx, fy, fR, mx, my);
+            let fHits = fGot && fGot.inside ? 1 : 0;
+            if (Math.hypot(mx - fx, my - fy) <= fR * 1.35) {
+              for (let q = 0; q < SUB.length; q += 2) {
+                const fSub = flowerSample(fl, fx, fy, fR, x + SUB[q] * cw, y + SUB[q + 1] * ch);
+                if (fSub && fSub.inside) fHits++;
+              }
+            }
+            if (fHits > 0) {
+              const fCover = fHits / 5;
+              const fdx = mx - fx, fdy = my - fy, fd = Math.hypot(fdx, fdy) || 1;
+              const fDot = (fdx / fd) * lx + (fdy / fd) * ly;
+              const frn = fGot ? fGot.frn : clamp(fd / fR, 0, 1);
+              const pw = fGot ? fGot.pw : 0.5;
+              const isCore = fd < Math.max(cw * 0.58, fR * 0.28);
+
+              let fTile;
+              if (isCore) {
+                fTile = fPal.center;
+              } else if (frn < 0.62) {
+                fTile = mixC(fPal.deep, fPal.mid, clamp(0.45 + 0.35 * fDot + 0.2 * pw, 0, 1));
+              } else {
+                fTile = mixC(fPal.mid, fPal.tip, clamp(0.35 + 0.4 * pw + 0.25 * fDot, 0, 1));
+              }
+              leafTile = mixC(leafTile, fTile, clamp(fCover * 1.25, 0, 1));
+
+              if (fCover >= 0.35) {
+                if (isCore) {
+                  g = "*";
+                  gC = P.dark ? [255, 236, 156] : [172, 108, 22];
+                  gA = 0.92;
+                } else if (frn > 0.72) {
+                  g = pw > 0.72 ? lineGlyph(fdx, fdy) : lineGlyph(-fdy, fdx);
+                  gC = fPal.glyph;
+                  gA = 0.82;
+                } else {
+                  g = pw > 0.55 ? "+" : ":";
+                  gC = fPal.glyph;
+                  gA = 0.66;
+                }
+              }
+            } else if (Math.hypot(mx - fx, my - fy) < fR * 1.15) {
+              leafTile = mul(leafTile, 0.84); // soft base shadow on the leaf under the flower
+            }
           }
 
           const wasEmpty = !tileA[i] && !glyphA[i];
@@ -919,18 +992,31 @@
         dot: dark ? light : ink,
         food: dark ? [206, 142, 74] : [150, 92, 40],
         pad: dark ? {
-          leaf: mixC([48, 92, 64], water, 0.14),
-          hi: mixC([84, 134, 92], water, 0.08),
-          vein: mixC([108, 156, 110], light, 0.15),
-          edge: mixC([32, 64, 44], water, 0.2),
-          hub: [132, 162, 108]
+          leaf: mixC([54, 114, 74], water, 0.08),
+          hi: mixC([94, 158, 102], water, 0.05),
+          vein: mixC([126, 180, 124], light, 0.14),
+          edge: mixC([34, 74, 48], water, 0.12),
+          hub: [148, 182, 116]
         } : {
-          leaf: mixC([126, 154, 114], water, 0.12),
-          hi: mixC([160, 184, 140], water, 0.08),
-          vein: mixC([82, 112, 74], ink, 0.12),
-          edge: mixC([68, 96, 62], ink, 0.18),
-          hub: [152, 156, 98]
-        }
+          leaf: mixC([114, 150, 102], water, 0.08),
+          hi: mixC([152, 184, 134], water, 0.05),
+          vein: mixC([68, 104, 62], ink, 0.12),
+          edge: mixC([54, 86, 48], ink, 0.16),
+          hub: [142, 152, 86]
+        },
+        flowers: dark ? [
+          { mid: [228, 128, 156], tip: [250, 192, 210], deep: [184, 76, 114], glyph: [255, 224, 234], center: [242, 198, 86] },
+          { mid: [232, 228, 218], tip: [252, 250, 244], deep: [192, 184, 174], glyph: [255, 255, 252], center: [240, 192, 74] },
+          { mid: [236, 204, 88],  tip: [252, 234, 148], deep: [198, 150, 44],  glyph: [255, 244, 188], center: [222, 126, 46] },
+          { mid: [238, 146, 108], tip: [252, 198, 168], deep: [196, 94, 64],   glyph: [255, 222, 202], center: [244, 204, 92] },
+          { mid: [188, 158, 226], tip: [224, 206, 248], deep: [140, 106, 186], glyph: [242, 232, 255], center: [242, 202, 92] }
+        ] : [
+          { mid: [224, 112, 144], tip: [246, 174, 194], deep: [172, 62, 98],   glyph: [138, 42, 74],   center: [224, 168, 46] },
+          { mid: [242, 238, 228], tip: [255, 253, 248], deep: [208, 198, 184], glyph: [142, 128, 112], center: [224, 164, 42] },
+          { mid: [234, 192, 62],  tip: [250, 222, 118], deep: [184, 134, 28],  glyph: [136, 88, 18],   center: [198, 92, 32] },
+          { mid: [234, 132, 92],  tip: [248, 182, 148], deep: [182, 82, 48],   glyph: [142, 52, 28],   center: [222, 164, 44] },
+          { mid: [174, 138, 214], tip: [212, 188, 240], deep: [126, 88, 170],  glyph: [86, 56, 128],   center: [222, 168, 46] }
+        ]
       };
       const scheme = (red, white, black) => ({ red, white, black, fin: dark ? mixC(white, water, 0.25) : P.fin });
       P.koi = {
