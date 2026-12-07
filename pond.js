@@ -172,7 +172,9 @@
     let tileRGB, tileA, glyphRGB, glyphA, glyphCode, shade, wake, wakeTmp, tintRGB, tintA;
     const touched = [];
     let fish = [];
-    const paws = [], rings = [], drops = [], food = [], bubbles = [];
+    let pads = [];
+    let regrowAt = -1;
+    const paws = [], rings = [], drops = [], food = [], bubbles = [], collapses = [];
     /* events for a film: { at, fn } run when the simulation passes them */
     const plan = [];
     let planAt = 0;
@@ -195,6 +197,63 @@
           appetite: h2(seed, 5), fullUntil: 0, rise: 0, kick: 0, meal: null
         };
       });
+    }
+
+    function spawnPad(existing, regrow = null) {
+      const w = Math.max(1, vw), h = Math.max(1, vh), k = K;
+      const box = opts.dim ? opts.dim() : null;
+      const cw0 = Math.min(w * 0.62, 760), ch0 = Math.min(h * 0.42, 340);
+      const cLeft = box ? Math.min(box.left, (w - cw0) / 2) : (w - cw0) / 2;
+      const cRight = box ? Math.max(box.right, (w + cw0) / 2) : (w + cw0) / 2;
+      const cTop = box ? Math.min(box.top, (h - ch0) / 2) : (h - ch0) / 2;
+      const cBottom = box ? Math.max(box.bottom, (h + ch0) / 2) : (h + ch0) / 2;
+
+      const r0 = 33 + Math.random() * 5;
+      const R = r0 * k;
+      let best = null, bestScore = -Infinity;
+      for (let attempt = 0; attempt < 48; attempt++) {
+        const nx = 0.09 + Math.random() * 0.82;
+        const ny = 0.11 + Math.random() * 0.78;
+        const px = nx * w, py = ny * h;
+        const clockD = Math.hypot(Math.max(cLeft - px, 0, px - cRight), Math.max(cTop - py, 0, py - cBottom)) - R;
+        let padD = Infinity;
+        for (const other of existing) {
+          const d = Math.hypot(px - other.nx * w, py - other.ny * h) - (R + other.r0 * k);
+          if (d < padD) padD = d;
+        }
+        const margin = Math.min(px - R, w - px - R, py - R, h - py - R);
+        const score = Math.min(clockD - 24 * k, padD - 32 * k, margin);
+        if (score > bestScore) { bestScore = score; best = { nx, ny }; }
+        if (clockD > 24 * k && padD > 36 * k && margin > 8) break;
+      }
+      const rot = Math.random() * Math.PI * 2;
+      const flower = Math.random() < 0.55 ? {
+        color: Math.floor(Math.random() * 5),
+        petals: 6 + Math.floor(Math.random() * 3),
+        rot: Math.random() * Math.PI * 2,
+        scale: 0.42 + Math.random() * 0.07,
+        ang: rot + Math.PI + (Math.random() - 0.5) * 0.9,
+        off: 0.08 + Math.random() * 0.13
+      } : null;
+      return {
+        nx: best.nx, ny: best.ny, r0, rot,
+        seed: Math.floor(Math.random() * 1e6),
+        phase: Math.random() * Math.PI * 2,
+        flower,
+        wobble: { born: -99, power: 0, centerBias: 0, ix: 0, iy: 0, px: 0, py: 0, rotDir: 1 },
+        lastClick: -99,
+        sinking: null,
+        collapsing: false,
+        regrow
+      };
+    }
+
+    /* 1–3 lily pads at random positions per tab, avoiding the center clock area and each other. */
+    function makePads() {
+      pads = [];
+      regrowAt = -1;
+      const n = 1 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < n; i++) pads.push(spawnPad(pads));
     }
 
     function size(w, h) {
@@ -438,15 +497,466 @@
       }
     }
 
+    function padSample(lp, cx, cy, R, px, py, sx = 1, sy = 1, rotOff = 0) {
+      const dx = (px - cx) / sx, dy = (py - cy) / sy, d = Math.hypot(dx, dy);
+      if (d > R * 1.12) return null;
+      const ang = Math.atan2(dy, dx), rot = lp.rot + rotOff;
+      const da = Math.atan2(Math.sin(ang - rot), Math.cos(ang - rot));
+      const wob = 1 + 0.045 * Math.sin(ang * 3 + lp.seed) + 0.025 * Math.cos(ang * 5 - lp.seed * 0.7);
+      const outerR = R * wob;
+      const rn = d / outerR;
+      const notchHalf = 0.05 + 0.22 * sstep(0.06, 0.38, rn);
+      const lobeDip = 0.09 * Math.exp(-(((Math.abs(da) - notchHalf) / 0.14) ** 2));
+      const rimR = outerR * (1 - lobeDip);
+      const inNotch = rn >= 0.08 && Math.abs(da) <= notchHalf;
+      return { inside: d <= rimR && !inNotch, dx, dy, d, rn, da, rimR, notchHalf, inNotch };
+    }
+
+    function padEdgeDist(lp, cx, cy, R, px, py, sx = 1, sy = 1, rotOff = 0) {
+      const dx = (px - cx) / sx, dy = (py - cy) / sy, d = Math.hypot(dx, dy);
+      if (d > R * 1.6) return d - R;
+      const ang = Math.atan2(dy, dx), rot = lp.rot + rotOff;
+      const da = Math.atan2(Math.sin(ang - rot), Math.cos(ang - rot));
+      const wob = 1 + 0.045 * Math.sin(ang * 3 + lp.seed) + 0.025 * Math.cos(ang * 5 - lp.seed * 0.7);
+      const outerR = R * wob;
+      const rn = d / outerR;
+      const notchHalf = 0.05 + 0.22 * sstep(0.06, 0.38, rn);
+      const lobeDip = 0.09 * Math.exp(-(((Math.abs(da) - notchHalf) / 0.14) ** 2));
+      const rimR = outerR * (1 - lobeDip);
+      if (rn >= 0.08 && Math.abs(da) <= notchHalf && d <= rimR) {
+        return Math.max(0, d * Math.sin(notchHalf - Math.abs(da)) * 0.7);
+      }
+      return Math.max(0, d - rimR);
+    }
+
+    function flowerSample(fl, fx, fy, fR, px, py) {
+      const fdx = px - fx, fdy = py - fy, fd = Math.hypot(fdx, fdy);
+      if (fd > fR * 1.1) return null;
+      const fang = Math.atan2(fdy, fdx);
+      const pw = Math.abs(Math.cos((fang - fl.rot) * fl.petals * 0.5));
+      const petalR = fR * (0.68 + 0.34 * Math.pow(pw, 0.75));
+      return { inside: fd <= petalR, fdx, fdy, fd, pw, petalR, frn: fd / (petalR || 1) };
+    }
+
+    function padPose(lp) {
+      let cx = lp.nx * vw + Math.sin(t * 0.55 + lp.phase) * 1.8 * K;
+      let cy = lp.ny * vh + Math.cos(t * 0.42 + lp.phase * 1.3) * 1.2 * K;
+      const R = lp.r0 * K;
+      let sx = 1, sy = 1, rotOff = 0, env = 0, bounce = 0, rock = 0;
+      const w = lp.wobble, age = t - w.born;
+      if (w.power > 0 && age >= 0 && age < 2.8) {
+        env = w.power * Math.exp(-1.9 * age);
+        const freq = 14;
+        bounce = -Math.cos(age * freq) * env;
+        rock = Math.sin(age * freq * 0.82) * env;
+        sx = 1 + 0.13 * bounce + 0.08 * rock * w.ix;
+        sy = 1 + 0.13 * bounce - 0.08 * rock * w.iy;
+        rotOff = 0.16 * rock * w.rotDir;
+        cx += (w.ix * 6 + w.px * 4) * K * bounce + (w.iy * 3.5) * K * rock;
+        cy += (w.iy * 6 + w.py * 4) * K * bounce - (w.ix * 3.5) * K * rock;
+      }
+      let sinkU = 0;
+      if (lp.sinking) {
+        sinkU = clamp((t - lp.sinking.born) / lp.sinking.dur, 0, 1);
+        const e = sstep(0, 1, sinkU);
+        const shrink = 1 - 0.36 * e;
+        sx *= shrink; sy *= shrink;
+        cy += 5 * K * e;
+      }
+      let regrowU = 1;
+      if (lp.regrow) {
+        regrowU = clamp((t - lp.regrow.born) / lp.regrow.dur, 0, 1);
+        const bud = 0.18 + 0.82 * sstep(0, 1, regrowU);
+        sx *= bud; sy *= bud;
+      }
+      return { cx, cy, R, sx, sy, rotOff, env, bounce, rock, sinkU, regrowU };
+    }
+
+    function rasterizePad(lp, pose) {
+      const { cx, cy, R, sx, sy, rotOff, env, bounce, rock, sinkU, regrowU } = pose;
+      const reach = R * 1.16 * Math.max(sx, sy, 1);
+      const c0 = Math.max(0, Math.floor((cx - reach) / cw)), c1 = Math.min(cols - 1, Math.floor((cx + reach) / cw));
+      const r0 = Math.max(0, Math.floor((cy - reach) / ch)), r1 = Math.min(rows - 1, Math.floor((cy + reach) / ch));
+      if (c0 > c1 || r0 > r1) return;
+      const lx = -0.6, ly = -0.8;
+      const regrowAlpha = regrowU < 1 ? 0.25 + 0.75 * sstep(0, 0.75, regrowU) : 1;
+      const alphaBase = (P.dark ? 0.9789 : 0.9858) * Math.pow(1 - sinkU, 1.15) * regrowAlpha;
+      if (alphaBase <= 0.01) return;
+      const lift = clamp(1 + bounce * 0.65, 0.35, 1.35);
+      const sdc = Math.max(1, Math.round(2 * lift)), sdr = Math.max(0, Math.round(1 * lift));
+      const vCount = 8, rot = lp.rot + rotOff;
+
+      const fl = lp.flower, w = lp.wobble;
+      const flBloom = regrowU < 1 ? sstep(0.42, 1, regrowU) : 1;
+      const fx = fl ? cx + Math.cos(fl.ang + rotOff) * R * fl.off * sx + (bounce * 1.8 * w.px + rock * 2.4 * w.ix) * K : 0;
+      const fy = fl ? cy + Math.sin(fl.ang + rotOff) * R * fl.off * sy + (bounce * 1.8 * w.py + rock * 2.4 * w.iy) * K : 0;
+      const fR = fl && flBloom > 0.05 ? Math.max(cw * (regrowU < 1 ? 1.1 : 1.85), R * fl.scale * flBloom) * (1 + 0.08 * bounce) : 0;
+      const fPal = fl ? P.flowers[fl.color % P.flowers.length] : null;
+
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const x = c * cw, y = r * ch, mx = x + cw / 2, my = y + ch / 2;
+          const got = padSample(lp, cx, cy, R, mx, my, sx, sy, rotOff);
+          let hits = got && got.inside ? 1 : 0;
+          for (let q = 0; q < SUB.length; q += 2) {
+            const sub = padSample(lp, cx, cy, R, x + SUB[q] * cw, y + SUB[q + 1] * ch, sx, sy, rotOff);
+            if (sub && sub.inside) hits++;
+          }
+          if (!hits) continue;
+
+          const cover = hits / 5, i = r * cols + c;
+          const dx = got ? got.dx : (mx - cx) / sx, dy = got ? got.dy : (my - cy) / sy;
+          const d = Math.hypot(dx, dy) || 1;
+          const rn = got ? got.rn : clamp(d / R, 0, 1);
+          const da = got ? got.da : Math.atan2(Math.sin(Math.atan2(dy, dx) - rot), Math.cos(Math.atan2(dy, dx) - rot));
+          const rimR = got ? got.rimR : R;
+          const notchHalf = got ? got.notchHalf : 0.27;
+          const nx = dx / d, ny = dy / d;
+          const lightDot = nx * lx + ny * ly;
+          const surfNoise = (noise(dx / (11 * K) + lp.seed, dy / (11 * K), lp.seed) - 0.5) * 0.14;
+          const lit = clamp(0.88 + 0.16 * lightDot * rn + 0.08 * (1 - rn) + surfNoise + 0.12 * bounce, 0.7, 1.24);
+
+          const nearRim = d > rimR - cw * 0.95;
+          const nearNotch = rn > 0.16 && Math.abs(Math.abs(da) - notchHalf) * d < cw * 0.9;
+          const veinDist = Math.abs(Math.sin((da - Math.PI) * vCount * 0.5)) * d;
+          const onVein = !nearRim && !nearNotch && rn > 0.16 && veinDist < cw * 0.38;
+
+          let leafTile = mul(mixC(P.pad.leaf, P.pad.hi, clamp(0.36 + 0.44 * lightDot * rn, 0, 1)), lit);
+          if (d < cw * 0.85) leafTile = mixC(leafTile, P.pad.hub, 0.52);
+          else if (nearRim || nearNotch) leafTile = mixC(leafTile, lightDot > 0 ? P.pad.hi : P.pad.edge, 0.44);
+          if (bounce < -0.05) leafTile = mixC(leafTile, P.water, clamp(-bounce * 0.32, 0, 0.28));
+
+          let g = " ", gC = P.pad.vein, gA = (P.dark ? 0.74 : 0.65) * alphaBase;
+          if (d < cw * 0.85) {
+            g = "*"; gC = P.pad.hub; gA = 0.86 * alphaBase;
+          } else if (nearRim) {
+            g = lineGlyph(-dy, dx);
+            gC = lightDot > 0.1 ? P.pad.vein : P.pad.edge;
+            gA = (P.dark ? 0.8 : 0.74) * alphaBase;
+          } else if (nearNotch) {
+            const sideA = rot + Math.sign(da) * 0.26;
+            g = lineGlyph(Math.cos(sideA), Math.sin(sideA));
+            gC = P.pad.edge; gA = 0.76 * alphaBase;
+          } else if (onVein) {
+            g = lineGlyph(dx, dy);
+            gC = P.pad.vein; gA = (P.dark ? 0.64 : 0.58) * alphaBase;
+          } else {
+            const idx = clamp(1 + Math.round((1.12 - lit) / 0.42 * 5), 1, 6);
+            g = RAMP[idx];
+            gC = mul(P.pad.leaf, P.dark ? 1.42 : 0.58);
+            gA = 0.52 * alphaBase;
+          }
+          if (env > 0.35 && nearRim && h2(c + Math.floor(t * 16), r) < env * 0.28) {
+            g = "~"; gC = P.dot; gA = 0.82;
+          }
+
+          /* Gentle faded koi tint through the leaf, keeping the green clearly visible. */
+          if (tintA[i] > 0) {
+            const tc = tintRGB[i];
+            const koiCol = [(tc >> 16) & 255, (tc >> 8) & 255, tc & 255];
+            const kFade = clamp(tintA[i], 0, 1) * (P.dark ? 0.19 : 0.17);
+            leafTile = mixC(leafTile, koiCol, kFade);
+            gC = mixC(gC, koiCol, kFade * 0.45);
+          }
+
+          /* Water lily flower resting on top of the lily pad. */
+          if (fl && fR > 0) {
+            const fGot = flowerSample(fl, fx, fy, fR, mx, my);
+            let fHits = fGot && fGot.inside ? 1 : 0;
+            if (Math.hypot(mx - fx, my - fy) <= fR * 1.35) {
+              for (let q = 0; q < SUB.length; q += 2) {
+                const fSub = flowerSample(fl, fx, fy, fR, x + SUB[q] * cw, y + SUB[q + 1] * ch);
+                if (fSub && fSub.inside) fHits++;
+              }
+            }
+            if (fHits > 0) {
+              const fCover = fHits / 5;
+              const fdx = mx - fx, fdy = my - fy, fd = Math.hypot(fdx, fdy) || 1;
+              const fDot = (fdx / fd) * lx + (fdy / fd) * ly;
+              const frn = fGot ? fGot.frn : clamp(fd / fR, 0, 1);
+              const pw = fGot ? fGot.pw : 0.5;
+              const isCore = fd < Math.max(cw * 0.58, fR * 0.28);
+
+              let fTile;
+              if (isCore) {
+                fTile = fPal.center;
+              } else if (frn < 0.62) {
+                fTile = mixC(fPal.deep, fPal.mid, clamp(0.45 + 0.35 * fDot + 0.2 * pw, 0, 1));
+              } else {
+                fTile = mixC(fPal.mid, fPal.tip, clamp(0.35 + 0.4 * pw + 0.25 * fDot, 0, 1));
+              }
+              leafTile = mixC(leafTile, fTile, clamp(fCover * 1.25, 0, 1));
+
+              if (fCover >= 0.35) {
+                if (isCore) {
+                  g = "*";
+                  gC = P.dark ? [255, 236, 156] : [172, 108, 22];
+                  gA = 0.92;
+                } else if (frn > 0.72) {
+                  g = pw > 0.72 ? lineGlyph(fdx, fdy) : lineGlyph(-fdy, fdx);
+                  gC = fPal.glyph;
+                  gA = 0.82;
+                } else {
+                  g = pw > 0.55 ? "+" : ":";
+                  gC = fPal.glyph;
+                  gA = 0.66;
+                }
+              }
+            } else if (Math.hypot(mx - fx, my - fy) < fR * 1.15) {
+              leafTile = mul(leafTile, 0.84); // soft base shadow on the leaf under the flower
+            }
+          }
+
+          if (regrowU < 1) {
+            const surf = sstep(0, 0.8, regrowU);
+            leafTile = mixC(P.water, leafTile, surf);
+            gC = mixC(P.water, gC, surf);
+          }
+          if (sinkU > 0) {
+            const sub = sstep(0, 1, sinkU);
+            const wash = clamp((rn - (1 - sub * 1.15)) * 2.2, 0, 1);
+            const deepWater = mul(P.water, P.dark ? 0.78 : 0.92);
+            leafTile = mixC(leafTile, deepWater, clamp(sub * 0.72 + wash * 0.35, 0, 0.92));
+            gC = mixC(gC, P.water, sub * 0.65);
+            if (wash > 0.25 && h2(c + Math.floor(t * 18), r) < 0.48) { g = "~"; gC = P.dot; gA = 0.65 * (1 - sinkU * 0.6); }
+          }
+
+          const wasEmpty = !tileA[i] && !glyphA[i];
+          if (wasEmpty) touched.push(i);
+
+          if (!wasEmpty && tileA[i] > 0 && cover < 0.55) {
+            const oc = tileRGB[i];
+            const oldTile = [(oc >> 16) & 255, (oc >> 8) & 255, oc & 255];
+            const bk = clamp(cover * 1.4, 0, 1);
+            tileRGB[i] = pack(mixC(oldTile, leafTile, bk));
+            tileA[i] = Math.max(tileA[i], bk * alphaBase);
+          } else {
+            tileRGB[i] = pack(leafTile);
+            tileA[i] = (cover >= 0.6 ? 1 : cover * 1.4) * alphaBase;
+          }
+
+          if (g !== " " && (cover >= 0.4 || wasEmpty)) {
+            glyphRGB[i] = pack(gC);
+            glyphA[i] = gA * Math.min(1, cover * 1.35);
+            glyphCode[i] = g.charCodeAt(0);
+          }
+
+          if (cover >= 0.6 && r + sdr < rows && c + sdc < cols) {
+            const si = (r + sdr) * cols + (c + sdc);
+            shade[si] = Math.max(shade[si], (P.dark ? 0.42 : 0.18) * (1 - sinkU) * (regrowU < 1 ? sstep(0.3, 1, regrowU) : 1));
+          }
+        }
+      }
+    }
+
+    function rasterCollapses() {
+      const foamHi = mixC(P.water, P.dot, P.dark ? 0.74 : 0.85);
+      const foamMid = mixC(P.water, P.dot, P.dark ? 0.42 : 0.54);
+      const deepWater = mul(P.water, P.dark ? 0.52 : 0.78);
+      const crestGlyph = P.dark ? [255, 255, 255] : P.ink;
+
+      for (const col of collapses) {
+        const u = clamp((t - col.born) / col.dur, 0, 1);
+
+        /* Rim splash jets pushing outward as the paw presses the pad down */
+        const jU = clamp(u / 0.56, 0, 1);
+        const jetFade = u < 0.58 ? Math.pow(1 - jU, 0.95) : 0;
+
+        /* Water rushing inward over the sinking pad to fill the space left */
+        const inU = clamp((u - 0.14) / 0.54, 0, 1);
+        const rIn = col.R * 1.18 * (1 - sstep(0, 1, inU));
+        const inFade = u > 0.14 && u < 0.74 ? Math.sin(inU * Math.PI) ** 0.75 : 0;
+
+        /* Modest center rebound plop as the inward water meets */
+        const wU = clamp((u - 0.46) / 0.42, 0, 1);
+        const jetH = u > 0.46 && u < 0.88 ? 4 * wU * (1 - wU) * col.R * 0.72 : 0;
+        const spireFade = u > 0.46 && u < 0.88 ? Math.sin(wU * Math.PI) ** 0.7 : 0;
+
+        /* Brief dark depth hollow in the center right after the pad sinks */
+        const holeFade = u > 0.18 && u < 0.68 ? Math.sin(((u - 0.18) / 0.5) * Math.PI) : 0;
+        const rHole = col.R * 0.65 * (1 - 0.45 * clamp((u - 0.18) / 0.5, 0, 1));
+
+        const reach = col.R * 2.05;
+        const c0 = Math.max(0, Math.floor((col.x - reach) / cw)), c1 = Math.min(cols - 1, Math.floor((col.x + reach) / cw));
+        const r0 = Math.max(0, Math.floor((Math.min(col.y, col.y - jetH) - reach) / ch)), r1 = Math.min(rows - 1, Math.floor((col.y + reach) / ch));
+
+        for (let r = r0; r <= r1; r++) {
+          for (let c = c0; c <= c1; c++) {
+            const mx = c * cw + cw / 2, my = r * ch + ch / 2;
+            const dx = mx - col.x, dy = my - col.y, d = Math.hypot(dx, dy);
+            const ang = Math.atan2(dy, dx);
+            const i = r * cols + c;
+
+            if (holeFade > 0 && d < rHole && tileA[i] === 0) {
+              const depth = (1 - d / rHole) * holeFade * 0.6;
+              if (depth > 0.15) {
+                if (!tileA[i] && !glyphA[i]) touched.push(i);
+                tileRGB[i] = pack(deepWater);
+                tileA[i] = Math.max(tileA[i], depth);
+                shade[i] = Math.max(shade[i], depth * (P.dark ? 0.5 : 0.22));
+              }
+            }
+
+            /* Keep early splash concentrated from the pad's rim outward so the sinking pad stays visible */
+            const rimMask = u < 0.28 ? sstep(col.R * 0.48, col.R * 0.88, d) : 1;
+            const jetWave = 0.5 + 0.5 * Math.sin(ang * 7 + col.seed) * Math.cos(ang * 3 - col.seed * 0.5);
+            const rJet = col.R * (0.72 + (0.68 + 0.58 * jetWave) * sstep(0, 0.88, jU));
+            const wJet = col.R * (0.24 + 0.14 * jetWave);
+            const sJet = jetFade > 0 ? Math.max(0, 1 - Math.abs(d - rJet) / wJet) * jetFade * (0.55 + 0.55 * jetWave) * rimMask : 0;
+            const sIn = inFade > 0 ? Math.max(0, 1 - Math.abs(d - rIn) / (col.R * 0.34)) * inFade * 0.92 : 0;
+
+            let sSpire = 0;
+            if (spireFade > 0 && my <= col.y + ch * 0.3 && my >= col.y - jetH - ch * 0.4) {
+              const spireW = cw * (1.1 - 0.5 * ((col.y - my) / Math.max(1, jetH)));
+              if (Math.abs(dx) <= spireW) sSpire = spireFade * (1 - Math.abs(dx) / (spireW + 1));
+            }
+
+            const raw = Math.max(sJet, sIn, sSpire);
+            if (raw < 0.14) continue;
+            const n = noise(mx / (9 * K) + col.seed, my / (9 * K) - t * 4.8, col.seed);
+            const strength = clamp(raw * (sSpire > 0.35 ? 1.05 : 0.65 + 0.5 * n), 0, 1);
+            if (strength < 0.16) continue;
+
+            if (!tileA[i] && !glyphA[i]) touched.push(i);
+            const crest = sSpire > 0.45 || strength > 0.6 || (sJet > 0.42 && Math.abs(d - rJet) < cw * 1.1);
+            const fCol = crest ? foamHi : foamMid;
+            const fA = strength * (crest ? 0.72 : 0.42);
+
+            if (tileA[i] > 0) {
+              const oc = tileRGB[i];
+              const oldC = [(oc >> 16) & 255, (oc >> 8) & 255, oc & 255];
+              tileRGB[i] = pack(mixC(oldC, fCol, clamp(fA * 0.95, 0, 0.85)));
+              tileA[i] = Math.max(tileA[i], fA);
+            } else {
+              tileRGB[i] = pack(fCol);
+              tileA[i] = fA;
+            }
+
+            let g;
+            if (sSpire > 0.35) g = my < col.y - jetH + ch ? (wU < 0.5 ? "^" : "*") : "|";
+            else if (sJet > sIn && sJet > 0.35) g = Math.abs(d - rJet) < cw * 1.0 ? (n > 0.5 ? "*" : "o") : lineGlyph(dx, dy);
+            else g = crest ? (n > 0.5 ? "~" : "#") : (strength > 0.4 ? "o" : ":");
+
+            glyphRGB[i] = pack(crest ? crestGlyph : P.dot);
+            glyphA[i] = Math.max(glyphA[i], clamp(strength * 1.2, 0, 0.96));
+            glyphCode[i] = g.charCodeAt(0);
+          }
+        }
+
+        /* Scattered floating petals if the collapsed pad had a flower */
+        if (col.flower && u > 0.12 && u < 0.98) {
+          const fPal = P.flowers[col.flower.color % P.flowers.length];
+          const pFade = Math.pow(1 - clamp((u - 0.3) / 0.68, 0, 1), 1.1);
+          for (let k = 0; k < 5; k++) {
+            const ang = (k / 5) * Math.PI * 2 + col.seed * 0.13 + h2(col.seed, k) * 0.9;
+            const dist = col.R * (0.28 + (0.65 + 0.55 * h2(col.seed, k + 9)) * sstep(0.12, 0.95, u));
+            const px = col.x + Math.cos(ang) * dist, py = col.y + Math.sin(ang) * dist;
+            const c = Math.floor(px / cw), r = Math.floor(py / ch);
+            if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
+            const i = r * cols + c;
+            if (!tileA[i] && !glyphA[i]) touched.push(i);
+            tileRGB[i] = pack(fPal.mid);
+            tileA[i] = Math.max(tileA[i], 0.62 * pFade);
+            glyphRGB[i] = pack(fPal.tip);
+            glyphA[i] = Math.max(glyphA[i], 0.88 * pFade);
+            glyphCode[i] = (k % 2 ? "*" : ",").charCodeAt(0);
+          }
+        }
+      }
+    }
+
     /* ── the cat's paw ── */
     const water = (x, y) => !paused && !reduce && x >= 0 && x <= vw && y >= 0 && y <= vh;
+    function collapsePad(lp, pose) {
+      lp.sinking = { born: t, dur: 0.55 };
+      lp.lastClick = -99;
+      const seed = lp.seed ^ Math.round(t * 1000);
+      collapses.push({
+        x: pose.cx, y: pose.cy, R: pose.R, k: K, born: t, dur: 1.25, seed,
+        flower: lp.flower ? { color: lp.flower.color } : null,
+        plopped: false
+      });
+      stamp(pose.cx, pose.cy, 7, 1.0);
+      /* Lots of ripples radiating outward from the sinking pad */
+      rings.push({ x: pose.cx, y: pose.cy, born: t, k: K, small: false, boost: 1.25, hitPads: [lp] });
+      rings.push({ x: pose.cx, y: pose.cy, born: t + 0.12, k: K, small: false, boost: 0.95 });
+      rings.push({ x: pose.cx, y: pose.cy, born: t + 0.26, k: K, small: false, boost: 0.65 });
+      rings.push({ x: pose.cx, y: pose.cy, born: t + 0.44, k: K, small: false, boost: 0.4 });
+
+      for (let j = 0; j < 18; j++) {
+        const ang = (j / 18) * Math.PI * 2 + (h2(seed, j) - 0.5) * 0.32;
+        const rStart = pose.R * (0.45 + 0.45 * h2(seed, j + 20));
+        const dist = (34 + 38 * h2(seed, j + 40)) * K;
+        const x0 = pose.cx + Math.cos(ang) * rStart, y0 = pose.cy + Math.sin(ang) * rStart;
+        drops.push({
+          x0, y0, x1: x0 + Math.cos(ang) * dist, y1: y0 + Math.sin(ang) * dist,
+          born: t + h2(seed, j + 60) * 0.07, dur: 0.34 + 0.18 * h2(seed, j + 80),
+          arc: 14 + 14 * h2(seed, j + 140), k: K
+        });
+      }
+      for (let j = 0; j < 12; j++) {
+        const ang = h2(seed, j + 100) * Math.PI * 2;
+        const rad = pose.R * 0.78 * Math.sqrt(h2(seed, j + 120));
+        bubbles.push({ x: pose.cx + Math.cos(ang) * rad, y: pose.cy + Math.sin(ang) * rad, born: t + 0.16 + j * 0.045 });
+      }
+      const reach = 360 * K;
+      for (let i = 0, n = count(); i < n; i++) {
+        const f = fish[i], hx = headX(f), hy = headY(f);
+        const d = Math.hypot(hx - pose.cx, hy - pose.cy);
+        if (d < reach) {
+          f.flee = Math.max(f.flee, 1.15 - (d / reach) * 0.65);
+          f.fleeA = Math.atan2(hy - pose.cy, hx - pose.cx);
+          f.kick = Math.max(f.kick, 0.8);
+          f.seekUntil = 0;
+        }
+      }
+    }
+
     /* A paw at (x, y): straight in from the nearer edge, top or bottom. */
     function poke(x, y) {
-      if (paws.length >= 3 || !water(x, y)) return false;
-      const k = K, fromTop = y <= vh - y;
+      if (!water(x, y)) return false;
+      const k = K;
+      let padHit = null;
+      for (const lp of pads) {
+        if (lp.sinking || lp.collapsing) continue;
+        const pose = padPose(lp);
+        const s = padSample(lp, pose.cx, pose.cy, pose.R, x, y, pose.sx, pose.sy, pose.rotOff);
+        if (s && s.inside) {
+          const centerBias = 1 - sstep(0.28, 0.88, s.rn);
+          padHit = {
+            lp, pose,
+            power: 0.3 + 0.7 * centerBias,
+            centerBias,
+            dx: clamp(s.dx / pose.R, -1, 1),
+            dy: clamp(s.dy / pose.R, -1, 1)
+          };
+          break;
+        }
+      }
+      for (const lp of pads) if (!padHit || lp !== padHit.lp) lp.lastClick = -99;
+      let collapse = false;
+      if (padHit) {
+        const lp = padHit.lp;
+        if (t - lp.lastClick <= 0.45) {
+          lp.collapsing = true;
+          lp.lastClick = -99;
+          collapse = true;
+          const pending = paws.find(p => !p.hit && p.padHit && p.padHit.lp === lp);
+          if (pending) {
+            pending.collapse = true;
+            if (t - pending.born < DIP - 0.08) pending.born = t - (DIP - 0.08);
+            return true;
+          }
+        } else {
+          lp.lastClick = t;
+        }
+      }
+      if (!collapse && paws.length >= 3) return false;
+      const fromTop = y <= vh - y;
       const ex = x, ey = fromTop ? -46 * k : vh + 46 * k;
+      const born = collapse ? t - (DIP - 0.1) : t;
       /* which way it sways and shakes is left to chance */
-      paws.push({ x, y, k, ex, ey, leg: 30, side: h2(Math.round(x), Math.round(y)) < 0.5 ? -1 : 1, born: t, hit: false, flung: false, drips: 0 });
+      paws.push({ x, y, k, ex, ey, leg: 30, side: h2(Math.round(x), Math.round(y)) < 0.5 ? -1 : 1, born, hit: false, flung: false, drips: 0, padHit, collapse });
       return true;
     }
     /* Where a paw is in its catch: how far it is drawn back, how high, how it sways, how curled and how deep its toes are. */
@@ -470,8 +980,25 @@
     function splash(p) {
       p.hit = true;
       const s = pawPose(p), tip = tipOf(s) - 3, x = s.cx + s.ux * tip * s.k, y = s.cy + s.uy * tip * s.k;
-      rings.push({ x, y, born: t, k: p.k, small: false });
-      stamp(x, y, 4, 0.9);
+      if (p.collapse && p.padHit) {
+        collapsePad(p.padHit.lp, padPose(p.padHit.lp));
+        return;
+      }
+      const boost = p.padHit ? p.padHit.centerBias : 0;
+      if (p.padHit) {
+        const h = p.padHit, w = h.lp.wobble;
+        w.born = t;
+        w.power = h.power;
+        w.centerBias = h.centerBias;
+        w.ix = h.dx;
+        w.iy = h.dy;
+        w.px = s.ux;
+        w.py = s.uy;
+        w.rotDir = p.side;
+      }
+      rings.push({ x, y, born: t, k: p.k, small: false, boost, hitPads: p.padHit ? [p.padHit.lp] : [] });
+      if (boost > 0.45) rings.push({ x, y, born: t + 0.24, k: p.k, small: false, boost: boost * 0.6 });
+      stamp(x, y, Math.round(4 + 3 * boost), 0.9 + 0.4 * boost);
       const reach = 280 * p.k;
       const near = fish.slice(0, count()).map(f => ({ f, d: Math.hypot(headX(f) - x, headY(f) - y), hx: headX(f), hy: headY(f) })).sort((a, b) => a.d - b.d);
       near.forEach(({ f, d, hx, hy }, i) => {
@@ -609,29 +1136,40 @@
       for (const d of drops) {
         const u = (t - d.born) / d.dur;
         if (u < 0 || u >= 1) continue;
-        const x = lerp(d.x0, d.x1, u), y = lerp(d.y0, d.y1, u), hh = 4 * u * (1 - u);
+        const hh = 4 * u * (1 - u);
+        const x = lerp(d.x0, d.x1, u), y = lerp(d.y0, d.y1, u) - (d.arc || 0) * hh * d.k;
         const c = Math.floor(x / cw), r = Math.floor(y / ch), i = r * cols + c;
         if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
         if (!tileA[i] && !glyphA[i]) touched.push(i);
-        glyphRGB[i] = pack(P.dot); glyphA[i] = 0.9; glyphCode[i] = (hh > 0.4 ? "o" : ".").charCodeAt(0);
-        const sc = Math.round(hh * 3), sr = Math.round(hh * 2), si = (r + sr) * cols + (c + sc);
-        if ((sc || sr) && r + sr < rows && c + sc < cols) shade[si] = Math.max(shade[si], P.dark ? 0.35 : 0.18);
+        const g = d.arc ? (hh > 0.65 ? "*" : hh > 0.3 ? "O" : "o") : (hh > 0.4 ? "o" : ".");
+        glyphRGB[i] = pack(P.dot); glyphA[i] = d.arc ? 0.96 : 0.9; glyphCode[i] = g.charCodeAt(0);
+        const sc = Math.round(hh * (d.arc ? 4 : 3)), sr = Math.round(hh * (d.arc ? 3 : 2) + ((d.arc || 0) * hh * d.k) / ch);
+        const si = (r + sr) * cols + (c + sc);
+        if ((sc || sr) && r + sr >= 0 && r + sr < rows && c + sc >= 0 && c + sc < cols) {
+          shade[si] = Math.max(shade[si], P.dark ? 0.38 : 0.2);
+        }
       }
     }
     /* Rings spreading from the dip: the first drawn with glyphs along the ring, a fainter second one behind it. A landing drop or pellet makes one small ring. */
     function ringAt(px, py) {
       let best = null;
       for (const g of rings) {
-        const age = t - g.born, life = 1 - age / (g.tiny ? 0.7 : g.small ? DROP_LIFE : RING_LIFE);
+        const boost = g.boost || 0;
+        const lifeMax = g.tiny ? 0.7 : g.small ? DROP_LIFE : RING_LIFE * (1 + 0.45 * boost);
+        const age = t - g.born, life = 1 - age / lifeMax;
         if (life <= 0 || age < 0) continue;
         const dx = px - g.x, dy = py - g.y, d = Math.hypot(dx, dy);
-        for (let j = 0; j < (g.small ? 1 : 2); j++) {
-          const ag = age - j * 0.38;
+        const countR = g.small ? 1 : boost > 0.35 ? 3 : 2;
+        for (let j = 0; j < countR; j++) {
+          const ag = age - j * (boost > 0.35 ? 0.3 : 0.38);
           if (ag <= 0) continue;
-          const R = (g.small ? ag * 34 + 4 : ag * 74 + 26) * g.k;
-          if (Math.abs(d - R) > cw * 0.62) continue;
-          const a = life ** 1.5 * (j ? 0.32 : g.tiny ? 0.28 : g.small ? 0.45 : 0.62);
-          if (!best || a > best.a) best = { a, g: j || g.tiny ? "·" : lineGlyph(-dy, dx) };
+          const R = (g.small ? ag * 34 + 4 : ag * (74 + 26 * boost) + 26) * g.k;
+          if (Math.abs(d - R) > cw * (0.62 + 0.24 * boost)) continue;
+          const baseA = j === 0 ? (g.tiny ? 0.28 : g.small ? 0.45 : 0.62 + 0.22 * boost)
+            : j === 1 ? (0.32 + 0.16 * boost) : (0.24 * boost);
+          const a = life ** 1.5 * baseA;
+          const glyph = g.tiny || j >= 2 || (j === 1 && boost <= 0.45) ? "·" : lineGlyph(-dy, dx);
+          if (!best || a > best.a) best = { a, g: glyph };
         }
       }
       return best;
@@ -722,7 +1260,67 @@
         stamp(d.x1, d.y1, 1, 0.5);
         drops.splice(j, 1);
       }
-      for (let j = rings.length - 1; j >= 0; j--) if (t - rings[j].born >= (rings[j].tiny ? 0.7 : rings[j].small ? DROP_LIFE : RING_LIFE)) rings.splice(j, 1);
+      for (let j = rings.length - 1; j >= 0; j--) {
+        const r = rings[j];
+        const boost = r.boost || 0;
+        const lifeMax = r.tiny ? 0.7 : r.small ? DROP_LIFE : RING_LIFE * (1 + 0.45 * boost);
+        const age = t - r.born;
+        if (age >= lifeMax) { rings.splice(j, 1); continue; }
+        if (!r.small && !r.tiny && r.hitPads && age > 0) {
+          const life = 1 - age / lifeMax;
+          if (life > 0.12) {
+            const waveR = (age * (74 + 26 * boost) + 26) * r.k;
+            for (const lp of pads) {
+              if (lp.sinking || r.hitPads.includes(lp)) continue;
+              const pose = padPose(lp);
+              const dx = pose.cx - r.x, dy = pose.cy - r.y, dist = Math.hypot(dx, dy);
+              if (waveR >= dist - pose.R * 0.92) {
+                r.hitPads.push(lp);
+                const maxP = boost > 1 ? 0.58 : 0.34;
+                const wavePower = clamp((boost > 1 ? 0.44 : 0.28) * life * (1 + 0.3 * boost), 0.08, maxP);
+                const w = lp.wobble, curAge = t - w.born;
+                const curEnv = (w.power > 0 && curAge >= 0 && curAge < 2.8) ? w.power * Math.exp(-1.9 * curAge) : 0;
+                if (wavePower > curEnv * 0.9) {
+                  const invD = 1 / (dist || 1), ux = dx * invD, uy = dy * invD;
+                  w.born = t;
+                  w.power = wavePower;
+                  w.centerBias = 0;
+                  w.ix = -ux * 0.65;
+                  w.iy = -uy * 0.65;
+                  w.px = -ux * 0.5;
+                  w.py = -uy * 0.5;
+                  w.rotDir = h2(Math.round(r.x), Math.round(pose.cx)) < 0.5 ? -1 : 1;
+                }
+              }
+            }
+          }
+        }
+      }
+      for (let j = pads.length - 1; j >= 0; j--) {
+        const lp = pads[j];
+        if (lp.regrow && t - lp.regrow.born >= lp.regrow.dur) lp.regrow = null;
+        if (lp.sinking && t - lp.sinking.born >= lp.sinking.dur) pads.splice(j, 1);
+      }
+      if (pads.length === 0) {
+        if (regrowAt < 0) regrowAt = t + 25 + Math.random() * 5;
+        else if (t >= regrowAt) {
+          const bud = spawnPad(pads, { born: t, dur: 4.5 });
+          pads.push(bud);
+          regrowAt = -1;
+          rings.push({ x: bud.nx * Math.max(1, vw), y: bud.ny * Math.max(1, vh), born: t, k: K * 0.65, small: true, tiny: true });
+        }
+      } else {
+        regrowAt = -1;
+      }
+      for (let j = collapses.length - 1; j >= 0; j--) {
+        const col = collapses[j], u = (t - col.born) / col.dur;
+        if (!col.plopped && u >= 0.82) {
+          col.plopped = true;
+          rings.push({ x: col.x, y: col.y, born: t, k: col.k, small: true });
+          stamp(col.x, col.y, 3, 0.75);
+        }
+        if (u >= 1) collapses.splice(j, 1);
+      }
     }
 
     /* One fixed step of the whole pond. */
@@ -746,7 +1344,33 @@
         /* fins read by value, as grey sharks do: lighter than dark water, darker than light water */
         fin: dark ? mixC(light, water, 0.25) : mixC(water, black, 0.34),
         dot: dark ? light : ink,
-        food: dark ? [206, 142, 74] : [150, 92, 40]
+        food: dark ? [206, 142, 74] : [150, 92, 40],
+        pad: dark ? {
+          leaf: mixC([54, 114, 74], water, 0.08),
+          hi: mixC([94, 158, 102], water, 0.05),
+          vein: mixC([126, 180, 124], light, 0.14),
+          edge: mixC([34, 74, 48], water, 0.12),
+          hub: [148, 182, 116]
+        } : {
+          leaf: mixC([114, 150, 102], water, 0.08),
+          hi: mixC([152, 184, 134], water, 0.05),
+          vein: mixC([68, 104, 62], ink, 0.12),
+          edge: mixC([54, 86, 48], ink, 0.16),
+          hub: [142, 152, 86]
+        },
+        flowers: dark ? [
+          { mid: [228, 128, 156], tip: [250, 192, 210], deep: [184, 76, 114], glyph: [255, 224, 234], center: [242, 198, 86] },
+          { mid: [232, 228, 218], tip: [252, 250, 244], deep: [192, 184, 174], glyph: [255, 255, 252], center: [240, 192, 74] },
+          { mid: [236, 204, 88],  tip: [252, 234, 148], deep: [198, 150, 44],  glyph: [255, 244, 188], center: [222, 126, 46] },
+          { mid: [238, 146, 108], tip: [252, 198, 168], deep: [196, 94, 64],   glyph: [255, 222, 202], center: [244, 204, 92] },
+          { mid: [188, 158, 226], tip: [224, 206, 248], deep: [140, 106, 186], glyph: [242, 232, 255], center: [242, 202, 92] }
+        ] : [
+          { mid: [224, 112, 144], tip: [246, 174, 194], deep: [172, 62, 98],   glyph: [138, 42, 74],   center: [224, 168, 46] },
+          { mid: [242, 238, 228], tip: [255, 253, 248], deep: [208, 198, 184], glyph: [142, 128, 112], center: [224, 164, 42] },
+          { mid: [234, 192, 62],  tip: [250, 222, 118], deep: [184, 134, 28],  glyph: [136, 88, 18],   center: [198, 92, 32] },
+          { mid: [234, 132, 92],  tip: [248, 182, 148], deep: [182, 82, 48],   glyph: [142, 52, 28],   center: [222, 164, 44] },
+          { mid: [174, 138, 214], tip: [212, 188, 240], deep: [126, 88, 170],  glyph: [86, 56, 128],   center: [222, 168, 46] }
+        ]
       };
       const scheme = (red, white, black) => ({ red, white, black, fin: dark ? mixC(white, water, 0.25) : P.fin });
       P.koi = {
@@ -761,15 +1385,28 @@
       for (const i of touched) { tileA[i] = 0; glyphA[i] = 0; tintA[i] = 0; }
       touched.length = 0;
       shade.fill(0);
-      /* Koi fade under the title and ease back in around it: a clear space for the clock, and the letters take on their colour. */
-      const box = opts.dim ? opts.dim() : null, pad = cw * 8;
-      const dimAt = box ? (x, y) => {
-        const d = Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom));
-        return 0.1 + 0.9 * sstep(0, pad, d);
-      } : () => 1;
+      const padPos = pads.map(lp => ({ lp, ...padPose(lp) }));
+      /* Koi fade under the title and lily pads, then ease back up after crossing them. */
+      const box = opts.dim ? opts.dim() : null, pad = cw * 8, padFade = cw * 4.5;
+      const dimAt = (x, y) => {
+        let dMin = 1;
+        if (box) {
+          const d = Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom));
+          dMin = 0.1 + 0.9 * sstep(0, pad, d);
+        }
+        for (const p of padPos) {
+          const raw = 0.12 + 0.88 * sstep(0, padFade, padEdgeDist(p.lp, p.cx, p.cy, p.R, x, y, p.sx, p.sy, p.rotOff));
+          const vis = (1 - p.sinkU) * (p.regrowU < 1 ? sstep(0.15, 0.9, p.regrowU) : 1);
+          const pd = lerp(1, raw, vis);
+          if (pd < dMin) dMin = pd;
+        }
+        return dMin;
+      };
       const order = fish.filter(f => f.seen > 0).sort((a, b) => a.depth - b.depth);
       for (const f of order) rasterize(f, dimAt);
+      for (const p of padPos) rasterizePad(p.lp, p);
       rasterDrops();
+      rasterCollapses();
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.globalAlpha = 1;
@@ -826,8 +1463,10 @@
 
     /* From scratch: the shoal, then a few seconds of swimming so it starts in natural curves. */
     function reset() {
+      regrowAt = -1;
       makeFish();
-      paws.length = rings.length = drops.length = food.length = bubbles.length = 0;
+      makePads();
+      paws.length = rings.length = drops.length = food.length = bubbles.length = collapses.length = 0;
       wake.fill(0); wakeTmp.fill(0);
       t = 0;
       const n = count();
